@@ -28,6 +28,9 @@ namespace GrowthBook
     {
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
+        private readonly object _deferredTrackingLock = new object();
+        private readonly Dictionary<string, (Experiment Experiment, ExperimentResult Result)> _deferredTrackingCalls =
+            new Dictionary<string, (Experiment Experiment, ExperimentResult Result)>();
         private readonly ConcurrentDictionary<string, byte> _tracked;
         private Action<Experiment, ExperimentResult> _trackingCallback;
         private bool _disposedValue;
@@ -295,6 +298,11 @@ namespace GrowthBook
                     ForcedVariations = null;
                     _trackingCallback = null;
                     _assigned.Clear();
+
+                    lock (_deferredTrackingLock)
+                    {
+                        _deferredTrackingCalls.Clear();
+                    }
                     _tracked.Clear();
                     _subscribers.Clear();
                     _asyncSubscribers.Clear();
@@ -400,6 +408,28 @@ namespace GrowthBook
             _remoteGroupIds = remoteGroupIds?.ToList();
 
             return _context.RemoteEval ? TriggerRemoteEvaluationAsync(Attributes) : Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Replaces the tracking callback, as <c>setTrackingCallback</c> in the JavaScript SDK, and sends it the
+        /// tracking calls made while no callback was set. Null stops tracking; calls made meanwhile wait for the next
+        /// callback.
+        /// </summary>
+        /// <remarks>
+        /// Calls already tracked are not sent again: tracking is deduplicated through the feature repository, which
+        /// instances created by a <see cref="GrowthBookFactory"/> share. As in the JavaScript SDK, the calls made while
+        /// no callback is set are kept until one is or the instance is disposed, so a long-lived instance that never
+        /// gets a callback keeps one per user, experiment and variation it assigns.
+        /// </remarks>
+        /// <param name="trackingCallback">The callback to invoke on each new experiment assignment.</param>
+        public void SetTrackingCallback(Action<Experiment, ExperimentResult> trackingCallback)
+        {
+            lock (_deferredTrackingLock)
+            {
+                _trackingCallback = trackingCallback;
+            }
+
+            FireDeferredTrackingCalls();
         }
 
         /// <summary>
@@ -833,12 +863,25 @@ namespace GrowthBook
 
         private void TryToTrack(Experiment experiment, ExperimentResult result)
         {
-            if (_trackingCallback == null)
+            string key = GetExperimentDedupeKey(experiment, result);
+            Action<Experiment, ExperimentResult> callback;
+
+            lock (_deferredTrackingLock)
             {
-                return;
+                callback = _trackingCallback;
+
+                if (callback == null)
+                {
+                    _deferredTrackingCalls[key] = (experiment, result);
+                }
             }
 
-            string key = result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+            if (callback == null)
+            {
+                _logger?.LogDebug("Deferred a tracking call for \'{Key}\' until a tracking callback is set", key);
+
+                return;
+            }
 
             // Use atomic operations to prevent race conditions in concurrent scenarios
             bool shouldTrack = false;
@@ -856,13 +899,71 @@ namespace GrowthBook
 
             if (shouldTrack)
             {
-                try
+                InvokeTrackingCallback(callback, experiment, result, key);
+            }
+        }
+
+        /// <summary>
+        /// The key an experiment result is deduplicated by. Matches the reference SDK's
+        /// <c>getExperimentDedupeKey</c> so a deferred call and a live one collapse to the same entry.
+        /// </summary>
+        private static string GetExperimentDedupeKey(Experiment experiment, ExperimentResult result) =>
+            result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+
+        /// <summary>
+        /// Calls the tracking callback, absorbing anything it throws. A consumer's sink must not be able to
+        /// abort an evaluation or cut a flush short partway through.
+        /// </summary>
+        private void InvokeTrackingCallback(Action<Experiment, ExperimentResult> callback, Experiment experiment, ExperimentResult result, string key)
+        {
+            try
+            {
+                callback(experiment, result);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Encountered unhandled exception during tracking callback for experiment with combined key \'{Key}\'", key);
+            }
+        }
+
+        /// <summary>
+        /// Sends every tracking call that was made before a callback existed, then forgets them. Each call is
+        /// sent at most once: the flush marks them tracked, so re-evaluating the same experiment afterwards
+        /// will not send a duplicate.
+        /// </summary>
+        /// <remarks>
+        /// A no-op while no callback is set - the calls stay buffered until one is, which is what makes
+        /// <see cref="SetTrackingCallback"/> able to flush them.
+        /// </remarks>
+        public void FireDeferredTrackingCalls()
+        {
+            Action<Experiment, ExperimentResult> callback;
+            KeyValuePair<string, (Experiment Experiment, ExperimentResult Result)>[] deferred;
+
+            lock (_deferredTrackingLock)
+            {
+                callback = _trackingCallback;
+
+                if (callback == null || _deferredTrackingCalls.Count == 0)
                 {
-                    _trackingCallback(experiment, result);
+                    return;
                 }
-                catch (Exception ex)
+
+                deferred = _deferredTrackingCalls.ToArray();
+                _deferredTrackingCalls.Clear();
+            }
+
+            _logger?.LogDebug("Firing \'{Count}\' deferred tracking call(s)", deferred.Length);
+
+            foreach (var call in deferred)
+            {
+                var shouldTrack = _featureRepository != null
+                    ? _featureRepository.TryMarkAsTracked(call.Key)
+                    : _tracked.TryAdd(call.Key, 0);
+
+                if (shouldTrack)
                 {
-                    _logger.LogError(ex, "Encountered unhandled exception during tracking callback for experiment with combined key \'{Key}\'", key);
+                    InvokeTrackingCallback(callback, call.Value.Experiment, call.Value.Result, call.Key);
                 }
             }
         }

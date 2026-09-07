@@ -1,0 +1,235 @@
+using System;
+using System.Collections.Generic;
+using FluentAssertions;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace GrowthBook.Tests.CustomTests;
+
+/// <summary>
+/// Covers tracking calls made before a tracking callback exists. The reference SDK buffers them in
+/// <c>_deferredTrackingCalls</c> and flushes on <c>setTrackingCallback</c>; without that, a
+/// request-scoped or framework-managed setup that wires its sink after construction silently loses
+/// every assignment made in between.
+/// </summary>
+public class DeferredTrackingCallTests : UnitTest
+{
+    private static Feature CreateExperimentFeature() => new Feature
+    {
+        DefaultValue = false,
+        Rules = new List<FeatureRule>
+        {
+            new FeatureRule
+            {
+                Key = "my-experiment",
+                Variations = new JArray(false, true),
+                Coverage = 1d,
+                Meta = new List<VariationMeta>
+                {
+                    new VariationMeta { Key = "0" },
+                    new VariationMeta { Key = "1" }
+                }
+            }
+        }
+    };
+
+    private static GrowthBook NewInstance(string userId = "user-1", Action<Experiment, ExperimentResult> trackingCallback = null) =>
+        new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = userId }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            TrackingCallback = trackingCallback
+        });
+
+    [Fact]
+    public void AnAssignmentMadeBeforeACallbackExistsIsDeliveredWhenOneIsSet()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        tracked.Should().ContainSingle()
+            .Which.Should().Be("my-experiment", "because the call was buffered while no sink existed and flushed once one was set");
+    }
+
+    [Fact]
+    public void ADeferredCallIsDeliveredOnlyOnce()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+        growthBook.FireDeferredTrackingCalls();
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        tracked.Should().HaveCount(1, "because the flush empties the buffer - a second set or an explicit flush has nothing left to send");
+    }
+
+    [Fact]
+    public void ReEvaluatingAfterAFlushDoesNotSendTheCallAgain()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.EvalFeature("experiment-feature");
+
+        tracked.Should().HaveCount(1, "because the flush marks the assignment tracked, so the ordinary dedupe covers later evaluations");
+    }
+
+    [Fact]
+    public void RepeatedAssignmentsCollapseIntoOneDeferredCall()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.EvalFeature("experiment-feature");
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        tracked.Should().HaveCount(1, "because deferred calls are keyed the same way live ones are deduplicated");
+    }
+
+    [Fact]
+    public void DistinctAssignmentsAreAllDeferredAndAllDelivered()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        growthBook.UpdateAttributes(new { id = "user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        var tracked = new List<ExperimentResult>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(result));
+
+        tracked.Should().HaveCount(2, "because the two users are separate assignments, not a duplicate");
+        tracked.ConvertAll(x => x.HashValue).Should().BeEquivalentTo(new[] { "user-1", "user-2" });
+    }
+
+    [Fact]
+    public void AThrowingCallbackDoesNotStopTheRestOfTheFlush()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        growthBook.UpdateAttributes(new { id = "user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        var seen = 0;
+
+        growthBook.SetTrackingCallback((experiment, result) =>
+        {
+            seen++;
+            throw new InvalidOperationException("the consumer's sink is broken");
+        });
+
+        seen.Should().Be(2, "because a throwing sink is absorbed per call - it must not cut the flush short partway through");
+    }
+
+    [Fact]
+    public void SettingTheCallbackToNullFlushesNothingAndKeepsTheBuffer()
+    {
+        using var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        growthBook.SetTrackingCallback(null);
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        tracked.Should().HaveCount(1, "because clearing the sink must not silently discard what was waiting for one");
+    }
+
+    [Fact]
+    public void ACallbackSuppliedOnTheContextStillTracksImmediately()
+    {
+        var tracked = new List<string>();
+
+        using var growthBook = NewInstance(trackingCallback: (experiment, result) => tracked.Add(experiment.Key));
+
+        growthBook.EvalFeature("experiment-feature");
+
+        tracked.Should().HaveCount(1, "because nothing about the constructor path changes - there is no sink to wait for");
+
+        growthBook.FireDeferredTrackingCalls();
+
+        tracked.Should().HaveCount(1, "because a call that already went out was never buffered");
+    }
+
+    [Fact]
+    public void DisposingDiscardsTheBufferedCalls()
+    {
+        var growthBook = NewInstance();
+
+        growthBook.EvalFeature("experiment-feature");
+
+        growthBook.Dispose();
+
+        var tracked = new List<string>();
+
+        growthBook.SetTrackingCallback((experiment, result) => tracked.Add(experiment.Key));
+
+        tracked.Should().BeEmpty("because a disposed instance holds no state - buffered calls must not outlive it");
+    }
+
+    [Fact]
+    public void ACallDeferredByOneInstanceIsNotSentAgainOnceAnotherSharingItsRepositoryTrackedIt()
+    {
+        var repository = new SharedTrackingRepository();
+        var tracked = new List<string>();
+
+        using var deferring = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository
+        });
+        using var tracking = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository,
+            TrackingCallback = (experiment, _) => tracked.Add("live:" + experiment.Key)
+        });
+
+        deferring.EvalFeature("experiment-feature");
+        tracking.EvalFeature("experiment-feature");
+        deferring.SetTrackingCallback((experiment, _) => tracked.Add("deferred:" + experiment.Key));
+
+        tracked.Should().Equal(new[] { "live:my-experiment" }, "the instances share the repository the call was tracked through");
+    }
+
+    private sealed class SharedTrackingRepository : IGrowthBookFeatureRepository
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _tracked = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+
+        public void Cancel() { }
+        public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeatures(GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
+        public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeaturesWithContext(Context context, GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
+        public bool HasIdenticalAssignment(string experimentKey, ExperimentAssignment assignment) => false;
+        public void RecordAssignment(string experimentKey, ExperimentAssignment assignment) { }
+        public bool IsAlreadyTracked(string trackingKey) => _tracked.ContainsKey(trackingKey);
+        public void MarkAsTracked(string trackingKey) => _tracked.TryAdd(trackingKey, 0);
+        public bool TryMarkAsTracked(string trackingKey) => _tracked.TryAdd(trackingKey, 0);
+    }
+}
