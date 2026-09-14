@@ -653,6 +653,16 @@ namespace GrowthBook
 
         private void TryAssignExperimentResult(Experiment experiment, ExperimentResult result)
         {
+            if (string.IsNullOrEmpty(experiment?.Key))
+            {
+                // Nothing to key an assignment by, so it is simply not tracked. Falling through would
+                // throw on the dictionary lookup, and Run swallows that and hands the caller null
+                // instead of the result it had already computed.
+                _logger?.LogDebug("Experiment has no key, so its result is not recorded for GetAllResults");
+
+                return;
+            }
+
             var assignment = new ExperimentAssignment { Experiment = experiment, Result = result };
             bool shouldFireCallbacks = false;
 

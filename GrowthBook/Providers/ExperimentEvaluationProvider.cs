@@ -69,7 +69,9 @@ namespace GrowthBook.Providers
 
             var forcedVariations = context.GetForcedVariations();
 
-            if (forcedVariations.TryGetValue(experiment.Key, out var variation))
+            // Guarded because the dictionary refuses a null key, where the reference SDK's "key in
+            // forcedVariations" simply reports false and carries on.
+            if (!string.IsNullOrEmpty(experiment.Key) && forcedVariations.TryGetValue(experiment.Key, out var variation))
             {
                 _logger.LogDebug("Found a forced variation value, creating experiment result from it");
                 return GetExperimentResult(experiment, context, variation, featureId: featureId);
