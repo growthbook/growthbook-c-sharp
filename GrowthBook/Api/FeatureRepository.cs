@@ -13,7 +13,7 @@ using Newtonsoft.Json.Linq;
 
 namespace GrowthBook.Api
 {
-    public class FeatureRepository : IGrowthBookFeatureRepository
+    public class FeatureRepository : IGrowthBookFeatureRepository, IStreamingStatusSource
     {
         private readonly ILogger<FeatureRepository> _logger;
         private readonly IGrowthBookFeatureCache _cache;
@@ -31,6 +31,10 @@ namespace GrowthBook.Api
             _tracked = new ConcurrentDictionary<string, byte>();
             _remoteEvaluationService = remoteEvaluationService;
         }
+
+        /// <inheritdoc/>
+        public StreamingStatus StreamingStatus =>
+            (_backgroundRefreshWorker as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
 
         /// <inheritdoc/>
         public void Cancel() => _backgroundRefreshWorker.Cancel();

@@ -484,6 +484,10 @@ namespace GrowthBook
         }
 
         /// <inheritdoc />
+        public StreamingStatus StreamingStatus =>
+            (_featureRepository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
+
+        /// <inheritdoc />
         public IDictionary<string, ExperimentAssignment> GetAllResults()
         {
             return _assigned;
