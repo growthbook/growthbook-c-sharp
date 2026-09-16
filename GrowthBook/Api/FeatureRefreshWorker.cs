@@ -19,7 +19,7 @@ using GrowthBook.Api.SSE;
 
 namespace GrowthBook.Api
 {
-    public class FeatureRefreshWorker : IGrowthBookFeatureRefreshWorker, IDisposable
+    public class FeatureRefreshWorker : IGrowthBookFeatureRefreshWorker, IStreamingStatusSource, IDisposable
     {
         private sealed class FeaturesResponse
         {
@@ -41,6 +41,7 @@ namespace GrowthBook.Api
         private bool _isDisposed;
         private readonly Func<Func<Task>, Task> _startConnection = work => Task.Run(work);
         private CancellationTokenSource _refreshWorkerCancellation = new CancellationTokenSource();
+        private StreamingStatus _streamingStatus;
 
         /// <summary>
         /// One <see cref="CacheWriteState"/> per cache instance, however many workers write to it.
@@ -91,6 +92,7 @@ namespace GrowthBook.Api
             _cache = cache;
             (cache as FileBasedFeatureCache)?.EncryptWith(config.DecryptionKey);
             _cacheState = cache is null ? new CacheWriteState(config.EtagCacheSize) : CacheStates.GetValue(cache, _ => new CacheWriteState(config.EtagCacheSize));
+            _streamingStatus = config.PreferServerSentEvents ? StreamingStatus.Pending : StreamingStatus.Disabled;
 
             var hostEndpoint = config.ApiHost;
             var trimmedHostEndpoint = new string(hostEndpoint?.Reverse().SkipWhile(x => x == '/').Reverse().ToArray());
@@ -191,6 +193,12 @@ namespace GrowthBook.Api
                 lock (_sseClientLock)
                 {
                     _isServerSentEventsEnabled = Volatile.Read(ref _cacheState.StreamingSupport) == 1;
+
+                    if (!_isServerSentEventsEnabled)
+                    {
+                        ReportStreamingUnavailable("the API did not report support for server sent events");
+                    }
+
                     EnsureCorrectRefreshModeIsActive();
                 }
             }
@@ -313,6 +321,17 @@ namespace GrowthBook.Api
                 client.ConnectionStatusChanged += (status) =>
                 {
                     _logger.LogInformation("SSE connection status changed to: {Status}", status);
+
+                    switch (status)
+                    {
+                        case SSEConnectionStatus.Connected:
+                            Volatile.Write(ref _streamingStatus, StreamingStatus.Active);
+                            break;
+
+                        case SSEConnectionStatus.Failed:
+                            ReportStreamingUnavailable("the connection failed and will not be retried");
+                            break;
+                    }
                 };
 
                 client.ConnectionError += (exception) =>
@@ -342,13 +361,29 @@ namespace GrowthBook.Api
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Failed to start SSE client");
+
+                        ReportStreamingUnavailable($"the connection could not be opened ({ex.Message})");
                     }
                 });
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error initializing SSE client");
+
+                _sseClient = null;
+
+                ReportStreamingUnavailable($"the client could not be created ({ex.Message})");
             }
+        }
+
+        /// <inheritdoc />
+        public StreamingStatus StreamingStatus => Volatile.Read(ref _streamingStatus);
+
+        private void ReportStreamingUnavailable(string reason)
+        {
+            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(reason));
+
+            _logger.LogWarning("Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
         }
 
 
