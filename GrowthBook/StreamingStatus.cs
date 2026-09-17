@@ -39,7 +39,10 @@ namespace GrowthBook
     /// </remarks>
     public sealed class StreamingStatus
     {
-        private StreamingStatus(StreamingState state, string reason)
+        /// <summary>
+        /// Creates a status. Public so that a custom <see cref="IStreamingStatusSource"/> can report one.
+        /// </summary>
+        public StreamingStatus(StreamingState state, string reason = null)
         {
             State = state;
             Reason = reason;
@@ -60,13 +63,17 @@ namespace GrowthBook
         /// </summary>
         public bool IsActive => State == StreamingState.Active;
 
-        internal static StreamingStatus Disabled { get; } = new StreamingStatus(StreamingState.Disabled, null);
+        /// <summary>Streaming was not asked for.</summary>
+        public static StreamingStatus Disabled { get; } = new StreamingStatus(StreamingState.Disabled, null);
 
-        internal static StreamingStatus Pending { get; } = new StreamingStatus(StreamingState.Pending, null);
+        /// <summary>Asked for, but not yet known whether it will run.</summary>
+        public static StreamingStatus Pending { get; } = new StreamingStatus(StreamingState.Pending, null);
 
-        internal static StreamingStatus Active { get; } = new StreamingStatus(StreamingState.Active, null);
+        /// <summary>Running.</summary>
+        public static StreamingStatus Active { get; } = new StreamingStatus(StreamingState.Active, null);
 
-        internal static StreamingStatus Unavailable(string reason) =>
+        /// <summary>Asked for, but not running, for the given reason.</summary>
+        public static StreamingStatus Unavailable(string reason) =>
             new StreamingStatus(StreamingState.Unavailable, reason ?? "unknown reason");
 
         public override string ToString() =>
