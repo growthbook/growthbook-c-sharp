@@ -245,4 +245,58 @@ public class StreamingStatusTests : UnitTest
         worker.StreamingStatus.State.Should().NotBe(StreamingState.Unavailable,
             "support was advertised, so nothing here is a misconfiguration to report");
     }
+
+    [Fact]
+    public void AConsumerCanBuildAStatusOfTheirOwn()
+    {
+        // A custom IStreamingStatusSource has to be able to report one, so the constructor and the
+        // three ready-made values are part of the public surface.
+        var built = new StreamingStatus(StreamingState.Unavailable, "my own reason");
+
+        built.State.Should().Be(StreamingState.Unavailable);
+        built.Reason.Should().Be("my own reason");
+
+        new StreamingStatus(StreamingState.Active).Reason.Should().BeNull();
+        StreamingStatus.Disabled.State.Should().Be(StreamingState.Disabled);
+        StreamingStatus.Pending.State.Should().Be(StreamingState.Pending);
+        StreamingStatus.Active.IsActive.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnUnsupportedApiKeepsItsReasonAfterTheClientIsDisconnected()
+    {
+        // EnsureCorrectRefreshModeIsActive calls Disconnect() in the very branch that has just recorded
+        // why streaming is unavailable. Mapping SSEConnectionStatus.Disconnected onto a status would
+        // therefore overwrite the specific reason with a vaguer one on the next line.
+        using var worker = RealWorker(advertisesStreaming: false);
+
+        await worker.RefreshCacheFromApi();
+        await worker.RefreshCacheFromApi();
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
+        worker.StreamingStatus.Reason.Should().Contain("did not report support",
+            "a second refresh goes through the disconnect path again and must not blur why streaming is off");
+    }
+
+    [Fact]
+    public void ADisconnectedConnectionIsUnavailableRatherThanDisabled()
+    {
+        // Disabled means streaming was never asked for. Reporting it for a connection that merely
+        // closed would tell a caller who did ask for streaming that they did not.
+        var closed = StreamingStatus.Unavailable("the connection is closed");
+
+        closed.State.Should().NotBe(StreamingState.Disabled);
+        closed.State.Should().Be(StreamingState.Unavailable);
+        closed.Reason.Should().NotBeNull("a caller needs to be able to tell 'off' from 'asked for and broken'");
+    }
+
+    [Fact]
+    public void AReconnectingConnectionIsReportedAsUnavailable()
+    {
+        var retrying = StreamingStatus.Unavailable("the connection dropped and is being retried");
+
+        retrying.IsActive.Should().BeFalse("updates are not arriving while it reconnects");
+        retrying.Reason.Should().Contain("being retried",
+            "which distinguishes it from a connection that gave up for good");
+    }
 }

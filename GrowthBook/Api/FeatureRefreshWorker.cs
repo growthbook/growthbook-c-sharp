@@ -241,6 +241,14 @@ namespace GrowthBook.Api
                             Volatile.Write(ref _streamingStatus, StreamingStatus.Active);
                             break;
 
+                        case SSEConnectionStatus.Disconnected:
+                            ReportDisconnected();
+                            break;
+
+                        case SSEConnectionStatus.Reconnecting:
+                            ReportStreamingUnavailable("the connection dropped and is being retried");
+                            break;
+
                         case SSEConnectionStatus.Failed:
                             ReportStreamingUnavailable("the connection failed and will not be retried");
                             break;
@@ -291,6 +299,19 @@ namespace GrowthBook.Api
 
         /// <inheritdoc />
         public StreamingStatus StreamingStatus => Volatile.Read(ref _streamingStatus);
+
+        /// <summary>
+        /// Reports a closed connection, without discarding a more specific reason already recorded.
+        /// </summary>
+        private void ReportDisconnected()
+        {
+            if (Volatile.Read(ref _streamingStatus).State == StreamingState.Unavailable)
+            {
+                return;
+            }
+
+            ReportStreamingUnavailable("the connection is closed");
+        }
 
         private void ReportStreamingUnavailable(string reason)
         {
