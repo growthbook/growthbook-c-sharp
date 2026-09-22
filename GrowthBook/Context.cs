@@ -114,6 +114,13 @@ namespace GrowthBook
         public string EncryptedFeatures { get; set; }
 
         /// <summary>
+        /// A features endpoint response supplied inline, so the SDK can evaluate before it reaches the network.
+        /// The shape is the one the API returns: <c>features</c> or <c>encryptedFeatures</c>, optionally with
+        /// <c>savedGroups</c> or <c>encryptedSavedGroups</c>. A later refresh replaces it.
+        /// </summary>
+        public string InitialPayload { get; set; }
+
+        /// <summary>
         /// Force specific experiments to always assign a specific variation (used for QA).
         /// </summary>
         public IDictionary<string, int> ForcedVariations { get; set; } = new Dictionary<string, int>();
@@ -203,6 +210,7 @@ namespace GrowthBook
                 StickyBucketService = this.StickyBucketService,
                 StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument>(this.StickyBucketAssignmentDocs ?? new Dictionary<string, StickyAssignmentsDocument>()),
                 EncryptedFeatures = this.EncryptedFeatures,
+                InitialPayload = this.InitialPayload,
                 ForcedVariations = new Dictionary<string, int>(this.ForcedVariations ?? new Dictionary<string, int>()),
                 SavedGroups = this.SavedGroups?.DeepClone() as JObject,
                 QaMode = this.QaMode,

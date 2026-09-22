@@ -64,6 +64,8 @@ namespace GrowthBook
         {
             ValidateRemoteEvaluationConfiguration(context);
 
+            var bootstrap = ReadBootstrapPayload(context);
+
             _context = context;
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
             Enabled = context.Enabled;
@@ -74,6 +76,11 @@ namespace GrowthBook
             Experiments = context.Experiments ?? new List<Experiment>();
             ForcedVariations = context.ForcedVariations;
 
+            if (Features.Count == 0 && bootstrap?.Features != null)
+            {
+                Features = bootstrap.Features.ToDictionary(k => k.Key, v => v.Value);
+            }
+
             _qaMode = context.QaMode;
             _trackingCallback = context.TrackingCallback;
             _assigned = new Dictionary<string, ExperimentAssignment>();
@@ -82,7 +89,7 @@ namespace GrowthBook
             _stickyBucketAssignmentDocs = context.StickyBucketAssignmentDocs is null
                 ? new ConcurrentDictionary<string, StickyAssignmentsDocument>()
                 : new ConcurrentDictionary<string, StickyAssignmentsDocument>(context.StickyBucketAssignmentDocs);
-            _savedGroups = context.SavedGroups;
+            _savedGroups = context.SavedGroups ?? bootstrap?.SavedGroups;
             _previousAttributes = context.Attributes?.DeepClone() as JObject;
             _previousForcedVariations = context.ForcedVariations?.ToDictionary(k => k.Key, v => v.Value);
 
@@ -871,6 +878,26 @@ namespace GrowthBook
         /// Validates that remote evaluation configuration is correct.
         /// </summary>
         /// <param name="context">The context to validate</param>
+        /// <summary>
+        /// Reads whichever inline payload the context carries, so evaluation can start before the first fetch.
+        /// </summary>
+        private static FeaturePayloadParser.Payload ReadBootstrapPayload(Context context)
+        {
+            if (!context.InitialPayload.IsNullOrWhitespace())
+            {
+                return FeaturePayloadParser.Parse(context.InitialPayload, context.DecryptionKey, nameof(Context.InitialPayload));
+            }
+
+            if (!context.EncryptedFeatures.IsNullOrWhitespace())
+            {
+                var payload = JsonConvert.SerializeObject(new { encryptedFeatures = context.EncryptedFeatures });
+
+                return FeaturePayloadParser.Parse(payload, context.DecryptionKey, nameof(Context.EncryptedFeatures));
+            }
+
+            return null;
+        }
+
         private static void ValidateRemoteEvaluationConfiguration(Context context)
         {
             if (!context.RemoteEval) return;
