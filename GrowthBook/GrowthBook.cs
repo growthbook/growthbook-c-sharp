@@ -24,7 +24,7 @@ namespace GrowthBook
     //  feature flagging and A/B testing platform.
     //  More info at https://www.growthbook.io
     /// </summary>
-    public class GrowthBook : IGrowthBook, IDisposable
+    public class GrowthBook : IGrowthBook, IGrowthBookApiInfoSource, IDisposable
     {
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
@@ -181,6 +181,15 @@ namespace GrowthBook
         /// <summary>
         /// Arbitrary JSON object containing user and request attributes.
         /// </summary>
+        /// <inheritdoc />
+        public ApiInfo GetApiInfo() => new ApiInfo(_context.ApiHost, _context.ClientKey);
+
+        /// <inheritdoc />
+        public string GetApiHost() => _context.ApiHost;
+
+        /// <inheritdoc />
+        public string GetClientKey() => _context.ClientKey;
+
         public JObject Attributes { get; set; }
 
         /// <summary>
