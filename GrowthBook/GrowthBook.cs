@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net.Http;
 using System.Security;
@@ -25,6 +26,11 @@ namespace GrowthBook
     /// </summary>
     public class GrowthBook : IGrowthBook, IDisposable
     {
+        private static readonly IReadOnlyDictionary<string, int> EmptyForcedVariations =
+            new ReadOnlyDictionary<string, int>(new Dictionary<string, int>());
+        private static readonly IReadOnlyDictionary<string, StickyAssignmentsDocument> EmptyStickyAssignments =
+            new ReadOnlyDictionary<string, StickyAssignmentsDocument>(new Dictionary<string, StickyAssignmentsDocument>());
+
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
         private readonly ConcurrentDictionary<string, byte> _tracked;
@@ -449,6 +455,81 @@ namespace GrowthBook
             var value = result.Value;
 
             return value.IsNull() ? fallback : value.ToObject<T>();
+        }
+
+        /// <inheritdoc />
+        public JObject GetAttributes()
+        {
+            var attributes = Attributes;
+
+            if (attributes is null)
+            {
+                return new JObject();
+            }
+
+            return (JObject)attributes.DeepClone();
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyDictionary<string, int> GetForcedVariations()
+        {
+            var forcedVariations = ForcedVariations;
+
+            if (forcedVariations is null)
+            {
+                return EmptyForcedVariations;
+            }
+
+            return new ReadOnlyDictionary<string, int>(new Dictionary<string, int>(forcedVariations));
+        }
+
+        /// <inheritdoc />
+        public string GetUrl()
+        {
+            return Url;
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyDictionary<string, StickyAssignmentsDocument> GetStickyBucketAssignmentDocs()
+        {
+            if (_stickyBucketAssignmentDocs is null || _stickyBucketAssignmentDocs.Count == 0)
+            {
+                return EmptyStickyAssignments;
+            }
+
+            var copies = new Dictionary<string, StickyAssignmentsDocument>(_stickyBucketAssignmentDocs.Count);
+
+            foreach (var pair in _stickyBucketAssignmentDocs)
+            {
+                copies[pair.Key] = Copy(pair.Value);
+            }
+
+            return new ReadOnlyDictionary<string, StickyAssignmentsDocument>(copies);
+        }
+
+        /// <summary>
+        /// Copies a document and its assignments, which evaluation keeps writing to.
+        /// </summary>
+        private static StickyAssignmentsDocument Copy(StickyAssignmentsDocument document)
+        {
+            if (document is null)
+            {
+                return null;
+            }
+
+            var assignments = new Dictionary<string, string>();
+
+            if (document.Assignments != null)
+            {
+                assignments = new Dictionary<string, string>(document.Assignments);
+            }
+
+            return new StickyAssignmentsDocument
+            {
+                AttributeName = document.AttributeName,
+                AttributeValue = document.AttributeValue,
+                Assignments = assignments
+            };
         }
 
         /// <inheritdoc />
