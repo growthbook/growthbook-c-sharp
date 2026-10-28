@@ -104,7 +104,7 @@ public class InlinePayloadBootstrapTests : UnitTest
         Action construct = () => new GrowthBook(context);
 
         // A wrong key does not fail the cipher, it produces garbage, so the error has to name the likely cause.
-        construct.Should().Throw<ArgumentException>()
+        construct.Should().Throw<DecryptionException>()
             .WithMessage("*DecryptionKey does not match*", "a silent empty start is what this option exists to prevent");
     }
 

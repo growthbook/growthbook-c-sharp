@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using GrowthBook.Exceptions;
 using GrowthBook.Extensions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -30,6 +31,7 @@ namespace GrowthBook.Utilities
         /// </summary>
         /// <exception cref="ArgumentException">The payload is not usable, so startup fails rather than
         /// silently continuing with no features.</exception>
+        /// <exception cref="DecryptionException">An encrypted section could not be decrypted and read.</exception>
         public static Payload Parse(string json, string decryptionKey, string parameterName)
         {
             PayloadShape shape;
@@ -95,7 +97,7 @@ namespace GrowthBook.Utilities
             }
             catch (Exception ex)
             {
-                throw new ArgumentException($"The encrypted {section} in {parameterName} could not be decrypted", parameterName, ex);
+                throw new DecryptionException($"The encrypted {section} in {parameterName} could not be decrypted", ex);
             }
 
             try
@@ -105,9 +107,8 @@ namespace GrowthBook.Utilities
             catch (JsonException ex)
             {
                 // A wrong key decrypts to garbage rather than failing, so it surfaces here as unreadable JSON.
-                throw new ArgumentException(
+                throw new DecryptionException(
                     $"The encrypted {section} in {parameterName} could not be decrypted into readable JSON, which usually means the DecryptionKey does not match",
-                    parameterName,
                     ex);
             }
         }

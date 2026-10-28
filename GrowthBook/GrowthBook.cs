@@ -874,10 +874,6 @@ namespace GrowthBook
             }
         }
 
-         /// <summary>
-        /// Validates that remote evaluation configuration is correct.
-        /// </summary>
-        /// <param name="context">The context to validate</param>
         /// <summary>
         /// Reads whichever inline payload the context carries, so evaluation can start before the first fetch.
         /// </summary>
@@ -898,6 +894,10 @@ namespace GrowthBook
             return null;
         }
 
+        /// <summary>
+        /// Validates that remote evaluation configuration is correct.
+        /// </summary>
+        /// <param name="context">The context to validate</param>
         private static void ValidateRemoteEvaluationConfiguration(Context context)
         {
             if (!context.RemoteEval) return;
