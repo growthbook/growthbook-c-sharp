@@ -49,6 +49,7 @@ namespace GrowthBook
         private readonly bool _canFetchFeatures;
         private JObject _previousAttributes;
         private IDictionary<string, int> _previousForcedVariations;
+        private readonly IList<string> _remoteGroupIds;
         private readonly List<Action<Experiment, ExperimentResult>> _subscribers
             = new List<Action<Experiment, ExperimentResult>>();
         private readonly List<Func<Experiment, ExperimentResult, Task>> _asyncSubscribers
@@ -66,6 +67,7 @@ namespace GrowthBook
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
             Enabled = context.Enabled;
             Attributes = context.Attributes;
+            _remoteGroupIds = context.RemoteGroupIds?.ToList();
             Url = context.Url;
             Features = context.Features?.ToDictionary(k => k.Key, v => v.Value) ?? new Dictionary<string, Feature>();
             Experiments = context.Experiments ?? new List<Experiment>();
@@ -714,6 +716,7 @@ namespace GrowthBook
             var user = new UserContext
             {
                 Attributes = Attributes,
+                RemoteGroupIds = _remoteGroupIds,
                 StickyBucketAssignmentDocs = _stickyBucketAssignmentDocs,
                 Url = Url
             };
@@ -842,6 +845,7 @@ namespace GrowthBook
                 ClientKey = _context.ClientKey,
                 CacheKeyAttributes = _context.CacheKeyAttributes,
                 Attributes = Attributes,
+                RemoteGroupIds = _remoteGroupIds,
                 ForcedVariations = ForcedVariations,
                 Url = Url
             };

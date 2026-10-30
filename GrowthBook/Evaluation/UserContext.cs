@@ -20,6 +20,13 @@ namespace GrowthBook.Evaluation
         /// <summary>Attribute overrides applied on top of <see cref="Attributes"/>. Takes highest precedence.</summary>
         public JObject AttributeOverrides { get; set; } = new JObject();
 
+        /// <summary>
+        /// The user's remote saved groups. Takes precedence over a <c>__gb_remoteGroupIds</c> attribute. Leave it null
+        /// rather than empty while the groups are unresolved: an empty list says the user belongs to none, which lets
+        /// every "not in group" rule pass.
+        /// </summary>
+        public IList<string> RemoteGroupIds { get; set; }
+
         /// <summary>The URL of the current page. Used for URL-based targeting rules.</summary>
         public string Url { get; set; }
 
