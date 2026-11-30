@@ -744,7 +744,7 @@ namespace GrowthBook
                 Enabled = Enabled,
                 QaMode = _qaMode,
                 ForcedVariations = ForcedVariations,
-                ForcedFeatures = _forcedFeatures,
+                ForcedFeatureValues = _forcedFeatures,
                 TrackingCallback = TryToTrack,
                 OnExperimentAssigned = TryAssignExperimentResult,
                 OnSubscriberNotification = NotifySubscribers,
