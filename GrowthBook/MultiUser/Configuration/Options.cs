@@ -49,7 +49,7 @@ namespace GrowthBook.MultiUser.Configuration
         public IDictionary<string, int> GlobalForcedVariations { get; set; }
 
         /// <summary>Values to force features to for all users, by feature key. Used for QA.</summary>
-        public IDictionary<string, JToken> GlobalForcedFeatures { get; set; }
+        public IDictionary<string, JToken> GlobalForcedFeatureValues { get; set; }
 
         /// <summary>Logger factory for internal diagnostics. If not set, a no-op logger is used.</summary>
         public ILoggerFactory LoggerFactory { get; set; }
@@ -126,7 +126,7 @@ namespace GrowthBook.MultiUser.Configuration
             GlobalForcedVariations = GlobalForcedVariations is null
                 ? null
                 : new Dictionary<string, int>(GlobalForcedVariations),
-            GlobalForcedFeatures = GlobalForcedFeatures?.ToDictionary(k => k.Key, v => v.Value?.DeepClone()),
+            GlobalForcedFeatureValues = GlobalForcedFeatureValues?.ToDictionary(k => k.Key, v => v.Value?.DeepClone()),
             LoggerFactory = LoggerFactory,
             FeatureRepository = FeatureRepository,
             BackgroundSync = BackgroundSync,

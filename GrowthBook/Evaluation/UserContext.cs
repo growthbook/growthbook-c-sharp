@@ -35,7 +35,7 @@ namespace GrowthBook.Evaluation
         public IDictionary<string, int>   ForcedVariations { get; set; }
 
         /// <summary>Values to force features to for this user, by feature key. Used for QA.</summary>
-        public IDictionary<string, JToken> ForcedFeatures { get; set; }
+        public IDictionary<string, JToken> ForcedFeatureValues { get; set; }
 
         /// <summary>
         /// Per-request tracking callback. Runs in addition to <see cref="Options.TrackingCallback"/>, which is not

@@ -33,9 +33,9 @@ namespace GrowthBook.Evaluation
         /// <summary>Looks a feature up among the forced values. User values take precedence.</summary>
         public bool TryGetForcedFeature(string featureId, out JToken value)
         {
-            if (User.ForcedFeatures != null && User.ForcedFeatures.TryGetValue(featureId, out value))
+            if (User.ForcedFeatureValues != null && User.ForcedFeatureValues.TryGetValue(featureId, out value))
                 return true;
-            if (Global.ForcedFeatures != null && Global.ForcedFeatures.TryGetValue(featureId, out value))
+            if (Global.ForcedFeatureValues != null && Global.ForcedFeatureValues.TryGetValue(featureId, out value))
                 return true;
 
             value = null;

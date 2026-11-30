@@ -184,7 +184,7 @@ public class ForcedFeaturesTests
             ClientKey = "sdk-test",
             LoggerFactory = NullLoggerFactory.Instance,
             FeatureRepository = repository,
-            GlobalForcedFeatures = new Dictionary<string, JToken> { ["banner"] = "for-everyone" }
+            GlobalForcedFeatureValues = new Dictionary<string, JToken> { ["banner"] = "for-everyone" }
         });
 
         await client.InitializeAsync();
@@ -193,7 +193,7 @@ public class ForcedFeaturesTests
         var overridingUser = new UserContext
         {
             Attributes = new JObject { ["id"] = "u2" },
-            ForcedFeatures = new Dictionary<string, JToken> { ["banner"] = "for-this-user" }
+            ForcedFeatureValues = new Dictionary<string, JToken> { ["banner"] = "for-this-user" }
         };
 
         var global = client.EvalFeature("banner", plainUser);
