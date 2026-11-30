@@ -60,11 +60,11 @@ namespace GrowthBook
             if (context == null)
                 return new RemoteEvaluationRequest();
 
-            // Convert ForcedFeatures dictionary to list of [key, value] pairs
+            // Convert ForcedFeatureValues dictionary to list of [key, value] pairs
             var forcedFeaturesList = new List<List<object>>();
-            if (context.ForcedFeatures != null)
+            if (context.ForcedFeatureValues != null)
             {
-                foreach (var entry in context.ForcedFeatures)
+                foreach (var entry in context.ForcedFeatureValues)
                 {
                     forcedFeaturesList.Add(new List<object> { entry.Key, entry.Value });
                 }

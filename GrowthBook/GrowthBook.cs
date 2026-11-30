@@ -74,7 +74,7 @@ namespace GrowthBook
             Features = context.Features?.ToDictionary(k => k.Key, v => v.Value) ?? new Dictionary<string, Feature>();
             Experiments = context.Experiments ?? new List<Experiment>();
             ForcedVariations = context.ForcedVariations;
-            _forcedFeatures = CopyForcedFeatures(context.ForcedFeatures);
+            _forcedFeatures = CopyForcedFeatures(context.ForcedFeatureValues);
 
             _qaMode = context.QaMode;
             _trackingCallback = context.TrackingCallback;
@@ -892,7 +892,7 @@ namespace GrowthBook
                 Attributes = Attributes,
                 RemoteGroupIds = _remoteGroupIds,
                 ForcedVariations = ForcedVariations,
-                ForcedFeatures = _forcedFeatures,
+                ForcedFeatureValues = _forcedFeatures,
                 Url = Url
             };
         }
