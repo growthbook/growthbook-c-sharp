@@ -48,7 +48,7 @@ public class ForcedFeaturesTests
         Enabled = true,
         Attributes = new JObject { ["id"] = "u1" },
         Features = Features(),
-        ForcedFeatures = forced,
+        ForcedFeatureValues = forced,
         LoggerFactory = NullLoggerFactory.Instance
     });
 
@@ -140,13 +140,35 @@ public class ForcedFeaturesTests
     [Fact]
     public void ACloneOfTheContextHasItsOwnForcedValues()
     {
-        var context = new Context { ForcedFeatures = new Dictionary<string, JToken> { ["banner"] = "forced" } };
+        var context = new Context { ForcedFeatureValues = new Dictionary<string, JToken> { ["banner"] = "forced" } };
 
         var clone = context.Clone();
-        clone.ForcedFeatures["banner"] = "changed";
-        clone.ForcedFeatures["extra"] = true;
+        clone.ForcedFeatureValues["banner"] = "changed";
+        clone.ForcedFeatureValues["extra"] = true;
 
-        context.ForcedFeatures.Should().ContainSingle().Which.Value.ToString().Should().Be("forced");
+        context.ForcedFeatureValues.Should().ContainSingle().Which.Value.ToString().Should().Be("forced");
+    }
+
+    [Fact]
+    public void TheObsoleteForcedFeaturesKeepsItsTypeAndForcesNothing()
+    {
+        var old = new Dictionary<string, Feature> { ["banner"] = new Feature { DefaultValue = "old" } };
+#pragma warning disable CS0618
+        var context = new Context
+        {
+            Enabled = true,
+            Attributes = new JObject { ["id"] = "u1" },
+            Features = Features(),
+            ForcedFeatures = old,
+            LoggerFactory = NullLoggerFactory.Instance
+        };
+        context.Clone().ForcedFeatures.Should().BeSameAs(old);
+#pragma warning restore CS0618
+
+        using var gb = new GrowthBook(context);
+
+        gb.EvalFeature("banner").Value.ToString().Should().Be("from-rule");
+        gb.GetForcedFeatures().Should().BeEmpty();
     }
 
     [Fact]
@@ -202,7 +224,7 @@ public class ForcedFeaturesTests
             RemoteEval = true,
             ClientKey = "test-key",
             ApiHost = "https://api.example.com",
-            ForcedFeatures = new Dictionary<string, JToken> { ["dark-mode"] = true },
+            ForcedFeatureValues = new Dictionary<string, JToken> { ["dark-mode"] = true },
             FeatureRepository = repository,
             LoggerFactory = NullLoggerFactory.Instance
         });
@@ -210,7 +232,7 @@ public class ForcedFeaturesTests
         await gb.LoadFeaturesWithResult();
 
         await repository.Received(1).GetFeaturesWithContext(
-            Arg.Is<Context>(x => x.ForcedFeatures.ContainsKey("dark-mode") && x.ForcedFeatures["dark-mode"].Value<bool>()),
+            Arg.Is<Context>(x => x.ForcedFeatureValues.ContainsKey("dark-mode") && x.ForcedFeatureValues["dark-mode"].Value<bool>()),
             Arg.Any<GrowthBookRetrievalOptions>(),
             Arg.Any<CancellationToken?>());
     }
@@ -233,7 +255,7 @@ public class ForcedFeaturesTests
     {
         var context = new Context
         {
-            ForcedFeatures = new Dictionary<string, JToken> { ["dark-mode"] = JToken.Parse(valueJson) }
+            ForcedFeatureValues = new Dictionary<string, JToken> { ["dark-mode"] = JToken.Parse(valueJson) }
         };
 
         var json = JsonConvert.SerializeObject(RemoteEvaluationRequest.FromContext(context));
@@ -244,7 +266,7 @@ public class ForcedFeaturesTests
     [Fact]
     public void AFeatureForcedToANullReferenceIsStillSentAsNull()
     {
-        var context = new Context { ForcedFeatures = new Dictionary<string, JToken> { ["dark-mode"] = null } };
+        var context = new Context { ForcedFeatureValues = new Dictionary<string, JToken> { ["dark-mode"] = null } };
 
         var json = JsonConvert.SerializeObject(RemoteEvaluationRequest.FromContext(context));
 

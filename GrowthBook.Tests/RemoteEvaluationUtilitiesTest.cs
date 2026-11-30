@@ -42,7 +42,7 @@ namespace GrowthBook.Tests.Utilities
                 ApiHost = "https://api.example.com",
                 ClientKey = "test-key",
                 Attributes = JObject.Parse(@"{""userId"": ""123""}"),
-                ForcedFeatures = forced
+                ForcedFeatureValues = forced
             });
 
             var none = KeyFor(null);
@@ -77,7 +77,7 @@ namespace GrowthBook.Tests.Utilities
                 RemoteEval = true,
                 ApiHost = "https://api.example.com",
                 ClientKey = "test-key",
-                ForcedFeatures = forced
+                ForcedFeatureValues = forced
             });
 
             KeyFor(new Dictionary<string, JToken> { ["a"] = 1, ["b"] = 2 })

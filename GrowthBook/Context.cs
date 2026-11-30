@@ -90,7 +90,13 @@ namespace GrowthBook
         /// Values to force features to, by feature key (used for QA). A forced feature is not evaluated: it
         /// resolves to this value with the <c>override</c> source, whether or not the payload defines it.
         /// </summary>
-        public IDictionary<string, JToken> ForcedFeatures { get; set; } = new Dictionary<string, JToken>();
+        public IDictionary<string, JToken> ForcedFeatureValues { get; set; } = new Dictionary<string, JToken>();
+
+        /// <summary>
+        /// Not read by the SDK. Use <see cref="ForcedFeatureValues"/> to force features to a value.
+        /// </summary>
+        [Obsolete("Not read by the SDK. Use ForcedFeatureValues to force features to a value.")]
+        public IDictionary<string, Feature> ForcedFeatures { get; set; } = new Dictionary<string, Feature>();
 
 
         /// <summary>
@@ -213,8 +219,11 @@ namespace GrowthBook
                 CachePath = this.CachePath,
                 RemoteEval = this.RemoteEval,
                 CacheKeyAttributes = this.CacheKeyAttributes?.ToArray(),
-                ForcedFeatures = this.ForcedFeatures?.ToDictionary(k => k.Key, v => v.Value?.DeepClone())
+                ForcedFeatureValues = this.ForcedFeatureValues?.ToDictionary(k => k.Key, v => v.Value?.DeepClone())
             };
+#pragma warning disable CS0618
+            cloned.ForcedFeatures = this.ForcedFeatures;
+#pragma warning restore CS0618
             return cloned;
         }
     }

@@ -18,7 +18,7 @@ public class RuleIdTests
             Enabled = true,
             Attributes = new JObject { ["id"] = "u1", ["plan"] = "pro" },
             Features = features,
-            ForcedFeatures = forced,
+            ForcedFeatureValues = forced,
             LoggerFactory = NullLoggerFactory.Instance
         });
 
