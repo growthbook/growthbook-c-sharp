@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using Newtonsoft.Json.Linq;
 
 namespace GrowthBook
@@ -35,5 +37,20 @@ namespace GrowthBook
 
             return merged;
         }
+
+        private static readonly ConditionalWeakTable<JObject, StrongBox<bool>> RemoteGroupsByPayload = new ConditionalWeakTable<JObject, StrongBox<bool>>();
+
+        /// <summary>
+        /// Whether the saved groups include a remote group. Each payload is scanned once.
+        /// </summary>
+        internal static bool HasRemoteGroups(JObject savedGroups) =>
+            savedGroups != null && RemoteGroupsByPayload.GetValue(savedGroups, x => new StrongBox<bool>(
+                x.Properties().Any(p => p.Value is JObject entry && entry["type"]?.Type == JTokenType.String && entry["type"].ToString() == "remote"))).Value;
+
+        /// <summary>
+        /// Whether the payload has remote groups but the user has no remote group IDs, so every rule using them fails.
+        /// </summary>
+        internal static bool IsMissingRemoteGroupIds(JObject attributes, IList<string> remoteGroupIds, JObject savedGroups) =>
+            remoteGroupIds is null && !(attributes?[RemoteGroupIdsAttribute] is JArray) && HasRemoteGroups(savedGroups);
     }
 }

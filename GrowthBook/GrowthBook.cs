@@ -49,7 +49,8 @@ namespace GrowthBook
         private readonly bool _canFetchFeatures;
         private JObject _previousAttributes;
         private IDictionary<string, int> _previousForcedVariations;
-        private readonly IList<string> _remoteGroupIds;
+        private volatile IList<string> _remoteGroupIds;
+        private int _warnedMissingRemoteGroupIds;
         private readonly List<Action<Experiment, ExperimentResult>> _subscribers
             = new List<Action<Experiment, ExperimentResult>>();
         private readonly List<Func<Experiment, ExperimentResult, Task>> _asyncSubscribers
@@ -310,6 +311,22 @@ namespace GrowthBook
                 Attributes = new JObject();
                 _logger?.LogDebug("Cleared attributes");
             }
+        }
+
+        /// <summary>
+        /// Sets the user's remote saved groups, for example from your back end's resolver. They take precedence over a
+        /// <c>__gb_remoteGroupIds</c> attribute; null clears them.
+        /// </summary>
+        /// <remarks>
+        /// Leave them null rather than empty while the groups are unresolved: an empty list says the user belongs to
+        /// none, which lets every "not in group" rule pass. With remote evaluation, the features are evaluated again.
+        /// </remarks>
+        /// <param name="remoteGroupIds">The IDs of the remote saved groups the user is in.</param>
+        public Task SetRemoteGroupIds(IEnumerable<string> remoteGroupIds)
+        {
+            _remoteGroupIds = remoteGroupIds?.ToList();
+
+            return _context.RemoteEval ? TriggerRemoteEvaluationAsync(Attributes) : Task.CompletedTask;
         }
 
         /// <summary>
@@ -720,6 +737,13 @@ namespace GrowthBook
                 StickyBucketAssignmentDocs = _stickyBucketAssignmentDocs,
                 Url = Url
             };
+
+            if (Volatile.Read(ref _warnedMissingRemoteGroupIds) == 0
+                && RemoteSavedGroups.IsMissingRemoteGroupIds(user.Attributes, user.RemoteGroupIds, _savedGroups)
+                && Interlocked.Exchange(ref _warnedMissingRemoteGroupIds, 1) == 0)
+            {
+                _logger.LogWarning("The payload has remote saved groups, but the user has no remote group IDs. Rules using them won't match. See SetRemoteGroupIds.");
+            }
 
             return new EvaluationContext(global, user);
         }
