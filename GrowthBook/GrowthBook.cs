@@ -24,7 +24,7 @@ namespace GrowthBook
     //  feature flagging and A/B testing platform.
     //  More info at https://www.growthbook.io
     /// </summary>
-    public class GrowthBook : IGrowthBook, IDisposable
+    public class GrowthBook : IGrowthBook, IStreamingStatusSource, IDisposable
     {
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;

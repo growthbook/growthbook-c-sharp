@@ -18,7 +18,7 @@ namespace GrowthBook.MultiUser
     /// Register as a singleton in DI, then pass a per-request <see cref="UserContext"/> to each evaluation call.
     /// Call <see cref="InitializeAsync"/> once after construction to load features before serving requests.
     /// </summary>
-    public class GrowthBookClient : IDisposable
+    public class GrowthBookClient : IStreamingStatusSource, IDisposable
     {
         private readonly Options _options;
         private readonly IGrowthBookFeatureRepository _repository;
@@ -179,6 +179,10 @@ namespace GrowthBook.MultiUser
 
             return new Dictionary<string, Feature>(features);
         }
+
+        /// <inheritdoc />
+        public StreamingStatus StreamingStatus =>
+            (_repository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
 
         /// <summary>Cancels the background feature refresh worker and releases resources.</summary>
         public void Dispose()

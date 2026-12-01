@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
+using GrowthBook.MultiUser;
+using GrowthBook.MultiUser.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -150,6 +154,27 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
+    public void IGrowthBookItselfIsUnchanged()
+    {
+        typeof(IGrowthBook).GetProperty(nameof(IStreamingStatusSource.StreamingStatus)).Should().BeNull(
+            "netstandard2.0 has no default interface members, so a new member would break every implementation of IGrowthBook");
+    }
+
+    [Fact]
+    public void TheClientSurfacesTheStatus()
+    {
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "test-key",
+            LoggerFactory = NullLoggerFactory.Instance,
+            FeatureRepository = RepositoryWith(new StreamingWorker(StreamingStatus.Unavailable("the API did not report support")))
+        });
+
+        client.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
+        client.StreamingStatus.Reason.Should().Be("the API did not report support");
+    }
+
+    [Fact]
     public void ItIsReachableThroughTheInterface()
     {
         using IGrowthBook growthBook = new GrowthBook(new Context
@@ -158,8 +183,10 @@ public class StreamingStatusTests : UnitTest
             FeatureRepository = RepositoryWith(new StreamingWorker(StreamingStatus.Unavailable("no support")))
         });
 
-        growthBook.StreamingStatus.IsActive.Should().BeFalse(
-            "an application asserting a clean startup only sees IGrowthBook");
+        growthBook.Should().BeAssignableTo<IStreamingStatusSource>(
+            "an application holding IGrowthBook from DI reaches the status with a type check");
+
+        ((IStreamingStatusSource)growthBook).StreamingStatus.IsActive.Should().BeFalse();
     }
 
     /// <summary>
@@ -197,10 +224,10 @@ public class StreamingStatusTests : UnitTest
             configure(new HttpClient(_handler, disposeHandler: false));
     }
 
-    private static FeatureRefreshWorker RealWorker(bool advertisesStreaming) =>
+    private static FeatureRefreshWorker RealWorker(bool advertisesStreaming, ILogger<FeatureRefreshWorker> logger = null, HttpMessageHandler handler = null) =>
         new FeatureRefreshWorker(
-            NullLogger<FeatureRefreshWorker>.Instance,
-            new StubHttpClientFactory(new StubHandler(advertisesStreaming)),
+            logger ?? NullLogger<FeatureRefreshWorker>.Instance,
+            new StubHttpClientFactory(handler ?? new StubHandler(advertisesStreaming)),
             new GrowthBookConfigurationOptions
             {
                 ApiHost = "https://cdn.growthbook.io",
@@ -244,6 +271,100 @@ public class StreamingStatusTests : UnitTest
 
         worker.StreamingStatus.State.Should().NotBe(StreamingState.Unavailable,
             "support was advertised, so nothing here is a misconfiguration to report");
+    }
+
+    [Fact]
+    public async Task AnUnsupportedApiIsWarnedAboutOnce()
+    {
+        var logger = new WarningLogger();
+        using var worker = RealWorker(advertisesStreaming: false, logger);
+
+        await worker.RefreshCacheFromApi();
+        await worker.RefreshCacheFromApi();
+        await worker.RefreshCacheFromApi();
+
+        logger.Warnings.Should().ContainSingle(x => x.Contains("did not report support"),
+            "every refresh finds the same reason, and repeating it would flood the log");
+    }
+
+    [Fact]
+    public async Task StoppingTheWorkerIsNotWarnedAbout()
+    {
+        var logger = new WarningLogger();
+        var handler = new StreamingHandler();
+        var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        (await Task.WhenAny(handler.StreamRequested, Task.Delay(TimeSpan.FromSeconds(10)))).Should().BeSameAs(handler.StreamRequested);
+
+        worker.Dispose();
+
+        logger.Warnings.Should().BeEmpty("the application stopped streaming itself, so nothing is wrong");
+        worker.StreamingStatus.IsActive.Should().BeFalse();
+        worker.StreamingStatus.Reason.Should().Contain("stopped");
+    }
+
+    /// <summary>
+    /// Serves features that advertise streaming, and holds the stream open until it is cancelled.
+    /// </summary>
+    private sealed class StreamingHandler : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource<bool> _streamRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task StreamRequested => _streamRequested.Task;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!request.RequestUri.AbsolutePath.Contains("/sub/"))
+            {
+                var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"features\":{\"flag\":{\"defaultValue\":true}}}")
+                };
+                response.Headers.Add(HttpHeaders.ServerSentEvents.Key, HttpHeaders.ServerSentEvents.EnabledValue);
+
+                return response;
+            }
+
+            _streamRequested.TrySetResult(true);
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+
+            throw new OperationCanceledException(cancellationToken);
+        }
+    }
+
+    private sealed class WarningLogger : ILogger<FeatureRefreshWorker>
+    {
+        private readonly List<string> _warnings = new List<string>();
+
+        public IReadOnlyList<string> Warnings
+        {
+            get
+            {
+                lock (_warnings)
+                {
+                    return _warnings.ToArray();
+                }
+            }
+        }
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (logLevel != LogLevel.Warning)
+            {
+                return;
+            }
+
+            lock (_warnings)
+            {
+                _warnings.Add(formatter(state, exception));
+            }
+        }
     }
 
     [Fact]
