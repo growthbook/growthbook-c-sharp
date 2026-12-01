@@ -1,7 +1,7 @@
 namespace GrowthBook
 {
     /// <summary>
-    /// Reports the endpoint configuration an instance was built with.
+    /// Reports the API host and client key an instance or client was configured with.
     /// </summary>
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBook"/> on purpose. This library targets
@@ -12,17 +12,12 @@ namespace GrowthBook
     public interface IGrowthBookApiInfoSource
     {
         /// <summary>
-        /// Gets the host, client key and both resolved URLs.
+        /// Gets the API host and client key.
         /// </summary>
         ApiInfo GetApiInfo();
 
         /// <summary>
-        /// Gets the configured host, without a path.
-        /// </summary>
-        string GetApiHost();
-
-        /// <summary>
-        /// Gets the key that authenticates this SDK against the host.
+        /// Gets the client key, or an empty string when none is set.
         /// </summary>
         string GetClientKey();
     }

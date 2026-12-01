@@ -18,7 +18,7 @@ namespace GrowthBook.MultiUser
     /// Register as a singleton in DI, then pass a per-request <see cref="UserContext"/> to each evaluation call.
     /// Call <see cref="InitializeAsync"/> once after construction to load features before serving requests.
     /// </summary>
-    public class GrowthBookClient : IDisposable
+    public class GrowthBookClient : IGrowthBookApiInfoSource, IDisposable
     {
         private readonly Options _options;
         private readonly IGrowthBookFeatureRepository _repository;
@@ -179,6 +179,12 @@ namespace GrowthBook.MultiUser
 
             return new Dictionary<string, Feature>(features);
         }
+
+        /// <inheritdoc />
+        public ApiInfo GetApiInfo() => new ApiInfo(_options.ApiHost, _options.ClientKey);
+
+        /// <inheritdoc />
+        public string GetClientKey() => GetApiInfo().ClientKey;
 
         /// <summary>Cancels the background feature refresh worker and releases resources.</summary>
         public void Dispose()

@@ -1,12 +1,15 @@
 using System.Linq;
 using FluentAssertions;
+using GrowthBook.MultiUser;
+using GrowthBook.MultiUser.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Xunit;
 
 namespace GrowthBook.Tests.CustomTests;
 
 /// <summary>
-/// Covers reading back which endpoint and key an instance was configured with, which
+/// Covers reading back which host and key an instance or client was configured with, which
 /// consumers need for diagnostics and health checks and had no supported way to reach.
 /// </summary>
 public class ApiInfoTests : UnitTest
@@ -15,11 +18,19 @@ public class ApiInfoTests : UnitTest
     private const string Key = "sdk-abc123";
     private const string DecryptionKey = "Zvwv/+uhpFDznZ6SX28Yjg==";
 
-    private static GrowthBook NewInstance(string apiHost = Host) => new GrowthBook(new Context
+    private static GrowthBook NewInstance(string apiHost = Host, string clientKey = Key) => new GrowthBook(new Context
+    {
+        ApiHost = apiHost,
+        ClientKey = clientKey,
+        DecryptionKey = DecryptionKey
+    });
+
+    private static GrowthBookClient NewClient(string apiHost) => new GrowthBookClient(new Options
     {
         ApiHost = apiHost,
         ClientKey = Key,
-        DecryptionKey = DecryptionKey
+        DecryptionKey = DecryptionKey,
+        LoggerFactory = NullLoggerFactory.Instance
     });
 
     [Fact]
@@ -34,36 +45,38 @@ public class ApiInfoTests : UnitTest
     }
 
     [Fact]
-    public void ItResolvesBothEndpoints()
-    {
-        using var growthBook = NewInstance();
-
-        var info = growthBook.GetApiInfo();
-
-        info.FeaturesUrl.Should().Be($"{Host}/api/features/{Key}");
-        info.StreamUrl.Should().Be($"{Host}/sub/{Key}");
-    }
-
-    [Fact]
-    public void ATrailingSlashOnTheHostDoesNotDoubleUpInTheUrl()
+    public void TrailingSlashesAreTrimmedFromTheHost()
     {
         using var growthBook = NewInstance($"{Host}///");
 
-        var info = growthBook.GetApiInfo();
+        growthBook.GetApiInfo().ApiHost.Should().Be(Host);
+    }
 
-        info.FeaturesUrl.Should().Be($"{Host}/api/features/{Key}",
-            "the refresh worker trims the host the same way, and a report that disagrees with the real request is worse than none");
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void AnUnsetHostIsReportedAsTheDefaultHost(string apiHost)
+    {
+        using var growthBook = NewInstance(apiHost);
+
+        growthBook.GetApiInfo().ApiHost.Should().Be("https://cdn.growthbook.io");
     }
 
     [Fact]
-    public void TheIndividualAccessorsAgreeWithApiInfo()
+    public void AnUnsetClientKeyIsReportedAsEmpty()
+    {
+        using var growthBook = NewInstance(clientKey: null);
+
+        growthBook.GetApiInfo().ClientKey.Should().BeEmpty();
+        growthBook.GetClientKey().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void GetClientKeyAgreesWithApiInfo()
     {
         using var growthBook = NewInstance();
 
-        var info = growthBook.GetApiInfo();
-
-        growthBook.GetApiHost().Should().Be(info.ApiHost);
-        growthBook.GetClientKey().Should().Be(info.ClientKey);
+        growthBook.GetClientKey().Should().Be(growthBook.GetApiInfo().ClientKey);
     }
 
     [Fact]
@@ -78,24 +91,34 @@ public class ApiInfoTests : UnitTest
     }
 
     [Fact]
-    public void AnUnsetHostIsReportedWithoutThrowing()
+    public void TheClientReportsItsHostAndKey()
     {
-        using var growthBook = new GrowthBook(new Context { ClientKey = Key });
+        using var client = NewClient($"{Host}/");
 
-        var info = growthBook.GetApiInfo();
+        var info = client.GetApiInfo();
 
-        info.ApiHost.Should().BeNull();
-        info.FeaturesUrl.Should().Be($"/api/features/{Key}");
+        info.ApiHost.Should().Be(Host);
+        info.ClientKey.Should().Be(Key);
+        client.GetClientKey().Should().Be(Key);
+    }
+
+    [Fact]
+    public void TheClientReportsTheDefaultHostWhenNoneIsSet()
+    {
+        using var client = NewClient(null);
+
+        client.GetApiInfo().ApiHost.Should().Be("https://cdn.growthbook.io");
     }
 
     [Fact]
     public void NoValueCarriesTheDecryptionKey()
     {
         using var growthBook = NewInstance();
+        using var client = NewClient(Host);
 
-        var serialized = JsonConvert.SerializeObject(growthBook.GetApiInfo());
-
-        serialized.Should().NotContain(DecryptionKey,
+        JsonConvert.SerializeObject(growthBook.GetApiInfo()).Should().NotContain(DecryptionKey,
+            "the whole value is meant to be safe to log");
+        JsonConvert.SerializeObject(client.GetApiInfo()).Should().NotContain(DecryptionKey,
             "the whole value is meant to be safe to log");
     }
 

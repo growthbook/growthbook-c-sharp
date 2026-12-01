@@ -181,15 +181,6 @@ namespace GrowthBook
         /// <summary>
         /// Arbitrary JSON object containing user and request attributes.
         /// </summary>
-        /// <inheritdoc />
-        public ApiInfo GetApiInfo() => new ApiInfo(_context.ApiHost, _context.ClientKey);
-
-        /// <inheritdoc />
-        public string GetApiHost() => _context.ApiHost;
-
-        /// <inheritdoc />
-        public string GetClientKey() => _context.ClientKey;
-
         public JObject Attributes { get; set; }
 
         /// <summary>
@@ -497,6 +488,12 @@ namespace GrowthBook
         {
             return _assigned;
         }
+
+        /// <inheritdoc />
+        public ApiInfo GetApiInfo() => new ApiInfo(_context.ApiHost, _context.ClientKey);
+
+        /// <inheritdoc />
+        public string GetClientKey() => GetApiInfo().ClientKey;
 
         /// <inheritdoc />
         public FeatureResult EvalFeature(string featureId, bool alwaysLoadFeatures = false)
