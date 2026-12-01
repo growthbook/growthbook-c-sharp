@@ -42,6 +42,7 @@ namespace GrowthBook.Api
         private readonly Func<Func<Task>, Task> _startConnection = work => Task.Run(work);
         private CancellationTokenSource _refreshWorkerCancellation = new CancellationTokenSource();
         private StreamingStatus _streamingStatus;
+        private readonly ConcurrentDictionary<string, bool> _reportedStreamingReasons = new ConcurrentDictionary<string, bool>();
 
         /// <summary>
         /// One <see cref="CacheWriteState"/> per cache instance, however many workers write to it.
@@ -392,6 +393,13 @@ namespace GrowthBook.Api
         /// </summary>
         private void ReportDisconnected()
         {
+            if (_refreshWorkerCancellation.IsCancellationRequested)
+            {
+                Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable("the refresh worker was stopped"));
+
+                return;
+            }
+
             if (Volatile.Read(ref _streamingStatus).State == StreamingState.Unavailable)
             {
                 return;
@@ -403,6 +411,11 @@ namespace GrowthBook.Api
         private void ReportStreamingUnavailable(string reason)
         {
             Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(reason));
+
+            if (!_reportedStreamingReasons.TryAdd(reason, true))
+            {
+                return;
+            }
 
             _logger.LogWarning("Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
         }

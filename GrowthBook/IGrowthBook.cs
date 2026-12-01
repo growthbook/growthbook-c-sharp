@@ -82,12 +82,6 @@ namespace GrowthBook
         Task<T> GetFeatureValueAsync<T>(string key, T fallback, CancellationToken? cancellationToken = null);
 
         /// <summary>
-        /// Whether background streaming is running, and why it is not. Check this after loading features
-        /// when the application depends on updates arriving without being asked for.
-        /// </summary>
-        StreamingStatus StreamingStatus { get; }
-
-        /// <summary>
         /// Returns a map of the latest results indexed by experiment key.
         /// </summary>
         /// <returns></returns>
