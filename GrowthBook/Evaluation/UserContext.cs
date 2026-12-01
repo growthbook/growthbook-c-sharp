@@ -23,7 +23,8 @@ namespace GrowthBook.Evaluation
         /// <summary>
         /// The user's remote saved groups. Takes precedence over a <c>__gb_remoteGroupIds</c> attribute. Leave it null
         /// rather than empty while the groups are unresolved: an empty list says the user belongs to none, which lets
-        /// every "not in group" rule pass.
+        /// every "not in group" rule pass. Read during the call rather than copied, like <see cref="Attributes"/>, so it
+        /// must not change while a call that uses it is running.
         /// </summary>
         public IList<string> RemoteGroupIds { get; set; }
 

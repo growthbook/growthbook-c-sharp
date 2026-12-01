@@ -297,6 +297,30 @@ namespace GrowthBook.Tests.CustomTests
             log.FindAll(x => x.Contains("no remote group IDs")).Should().ContainSingle();
         }
 
+        [Fact]
+        public async Task TheClientDoesNotWarnWhenTheGlobalAttributesCarryTheIds()
+        {
+            var log = new List<string>();
+            using var loggerFactory = new CapturingLoggerFactory(log);
+            var repository = Substitute.For<IGrowthBookFeatureRepository>();
+            repository
+                .GetFeatures(Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<IDictionary<string, Feature>>(VipFeatures()));
+
+            using var client = new GrowthBookClient(new Options
+            {
+                ClientKey = "sdk-test",
+                LoggerFactory = loggerFactory,
+                FeatureRepository = repository,
+                SavedGroups = SavedGroups,
+                GlobalAttributes = new JObject { [RemoteSavedGroups.RemoteGroupIdsAttribute] = new JArray("grp_vip") }
+            });
+            await client.InitializeAsync();
+
+            client.IsOn("flag", new UserContext { Attributes = JObject.FromObject(new { id = "u_1", account_id = "a1" }) }).Should().BeTrue();
+            log.FindAll(x => x.Contains("no remote group IDs")).Should().BeEmpty("evaluation sees the IDs, so the warning must too");
+        }
+
         private sealed class CapturingLoggerFactory : ILoggerFactory, ILoggerProvider
         {
             private readonly List<string> _messages;

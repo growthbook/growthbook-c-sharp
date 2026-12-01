@@ -305,14 +305,14 @@ namespace GrowthBook.MultiUser
                 TrackedExperiments = userContext?.TrackedExperiments ?? new HashSet<string>()
             };
 
+            var context = new EvaluationContext(global, user);
+
             if (Volatile.Read(ref _warnedMissingRemoteGroupIds) == 0
-                && RemoteSavedGroups.IsMissingRemoteGroupIds(user.Attributes, user.RemoteGroupIds, global.SavedGroups)
+                && RemoteSavedGroups.IsMissingRemoteGroupIds(context.GetAttributes(), user.RemoteGroupIds, global.SavedGroups)
                 && Interlocked.Exchange(ref _warnedMissingRemoteGroupIds, 1) == 0)
             {
                 _logger.LogWarning("The payload has remote saved groups, but the user has no remote group IDs. Rules using them won't match. See UserContext.RemoteGroupIds.");
             }
-
-            var context = new EvaluationContext(global, user);
 
             if (stickyBucketService != null && stickyBucketDocs == null)
             {

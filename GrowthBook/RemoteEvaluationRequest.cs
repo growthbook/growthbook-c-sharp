@@ -71,7 +71,7 @@ namespace GrowthBook
             }
 
             return new RemoteEvaluationRequest
-            { 
+            {
                 Attributes = RemoteSavedGroups.WithRemoteGroupIds(context.Attributes?.DeepClone() as JObject ?? new JObject(), context.RemoteGroupIds),
                 ForcedVariations = new Dictionary<string, int>(context.ForcedVariations ?? new Dictionary<string, int>()),
                 ForcedFeatures = forcedFeaturesList,
