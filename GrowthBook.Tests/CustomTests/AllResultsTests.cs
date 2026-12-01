@@ -1,5 +1,9 @@
 using System.Collections.Generic;
 using FluentAssertions;
+using GrowthBook.Evaluation;
+using GrowthBook.MultiUser;
+using GrowthBook.MultiUser.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -129,6 +133,18 @@ public class AllResultsTests : UnitTest
         result.Should().NotBeNull(
             "not tracking it must not cost the caller the evaluation itself - the dictionary lookup used " +
             "to throw, Run swallowed that, and the caller was handed null instead of the result");
+    }
+
+    [Fact]
+    public void TheClientRunsAnExperimentWithNoKey()
+    {
+        using var client = new GrowthBookClient(new Options { ClientKey = "sdk-test", LoggerFactory = NullLoggerFactory.Instance });
+
+        var result = client.Run(
+            new Experiment { Variations = new JArray(0, 1), Coverage = 1d },
+            new UserContext { Attributes = JObject.FromObject(new { id = "user-1" }) });
+
+        result.InExperiment.Should().BeTrue();
     }
 
     [Fact]
