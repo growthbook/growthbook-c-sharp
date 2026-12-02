@@ -197,7 +197,7 @@ namespace GrowthBook.Api
 
                     if (!_isServerSentEventsEnabled)
                     {
-                        ReportStreamingUnavailable("the API did not report support for server sent events");
+                        ReportStreamingUnavailable("the API did not report support for server sent events", warn: _config.StreamingRequested);
                     }
 
                     EnsureCorrectRefreshModeIsActive();
@@ -334,7 +334,7 @@ namespace GrowthBook.Api
                             break;
 
                         case SSEConnectionStatus.Reconnecting:
-                            ReportStreamingUnavailable("the connection dropped and is being retried");
+                            ReportStreamingUnavailable("the connection dropped and is being retried", warn: false);
                             break;
 
                         case SSEConnectionStatus.Failed:
@@ -371,7 +371,7 @@ namespace GrowthBook.Api
                     {
                         _logger.LogError(ex, "Failed to start SSE client");
 
-                        ReportStreamingUnavailable($"the connection could not be opened ({ex.Message})");
+                        ReportStreamingUnavailable("the connection could not be opened", ex);
                     }
                 });
             }
@@ -381,7 +381,7 @@ namespace GrowthBook.Api
 
                 _sseClient = null;
 
-                ReportStreamingUnavailable($"the client could not be created ({ex.Message})");
+                ReportStreamingUnavailable("the client could not be created", ex);
             }
         }
 
@@ -408,16 +408,16 @@ namespace GrowthBook.Api
             ReportStreamingUnavailable("the connection is closed");
         }
 
-        private void ReportStreamingUnavailable(string reason)
+        private void ReportStreamingUnavailable(string reason, Exception exception = null, bool warn = true)
         {
-            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(reason));
+            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(exception is null ? reason : $"{reason} ({exception.Message})"));
 
-            if (!_reportedStreamingReasons.TryAdd(reason, true))
+            if (!warn || !_reportedStreamingReasons.TryAdd(reason, true))
             {
                 return;
             }
 
-            _logger.LogWarning("Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
+            _logger.LogWarning(exception, "Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
         }
 
 

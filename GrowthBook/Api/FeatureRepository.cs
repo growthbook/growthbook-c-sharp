@@ -34,7 +34,7 @@ namespace GrowthBook.Api
 
         /// <inheritdoc/>
         public StreamingStatus StreamingStatus =>
-            (_backgroundRefreshWorker as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
+            (_backgroundRefreshWorker as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Unknown;
 
         /// <inheritdoc/>
         public void Cancel() => _backgroundRefreshWorker.Cancel();

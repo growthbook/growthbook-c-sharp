@@ -25,7 +25,12 @@ namespace GrowthBook
         /// <summary>
         /// Asked for, but not running. <see cref="StreamingStatus.Reason"/> says why.
         /// </summary>
-        Unavailable
+        Unavailable,
+
+        /// <summary>
+        /// The feature repository or refresh worker in use does not report it, so it is not known.
+        /// </summary>
+        Unknown
     }
 
     /// <summary>
@@ -54,7 +59,7 @@ namespace GrowthBook
         public StreamingState State { get; }
 
         /// <summary>
-        /// Why streaming is not running, or null when it is running or was never asked for.
+        /// Why streaming is not running, or null when it is running, was never asked for, or is not reported.
         /// </summary>
         public string Reason { get; }
 
@@ -71,6 +76,9 @@ namespace GrowthBook
 
         /// <summary>Running.</summary>
         public static StreamingStatus Active { get; } = new StreamingStatus(StreamingState.Active, null);
+
+        /// <summary>Not reported by the feature repository or refresh worker in use.</summary>
+        public static StreamingStatus Unknown { get; } = new StreamingStatus(StreamingState.Unknown, null);
 
         /// <summary>Asked for, but not running, for the given reason.</summary>
         public static StreamingStatus Unavailable(string reason) =>
