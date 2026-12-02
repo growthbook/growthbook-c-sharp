@@ -86,7 +86,7 @@ namespace GrowthBook
 
             var config = new GrowthBookConfigurationOptions
             {
-                ApiHost = context.ApiHost ?? "https://cdn.growthbook.io",
+                ApiHost = context.ApiHost,
                 CacheExpirationInSeconds = 60,
                 ClientKey = context.ClientKey,
                 DecryptionKey = context.DecryptionKey,

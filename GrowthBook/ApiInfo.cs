@@ -10,9 +10,12 @@ namespace GrowthBook
 
         internal ApiInfo(string apiHost, string clientKey)
         {
-            ApiHost = (string.IsNullOrEmpty(apiHost) ? DefaultApiHost : apiHost).TrimEnd('/');
+            ApiHost = ResolveApiHost(apiHost);
             ClientKey = clientKey ?? string.Empty;
         }
+
+        internal static string ResolveApiHost(string apiHost) =>
+            (string.IsNullOrEmpty(apiHost) ? DefaultApiHost : apiHost).TrimEnd('/');
 
         /// <summary>
         /// The API host without trailing slashes, or https://cdn.growthbook.io when none is set.

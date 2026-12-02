@@ -1,7 +1,8 @@
 namespace GrowthBook
 {
     /// <summary>
-    /// Reports the API host and client key an instance or client was configured with.
+    /// Reports the API host and client key an instance or client was configured with. A custom
+    /// feature repository may fetch from somewhere else.
     /// </summary>
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBook"/> on purpose. This library targets

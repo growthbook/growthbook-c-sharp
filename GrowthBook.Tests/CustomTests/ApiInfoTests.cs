@@ -1,7 +1,15 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using FluentAssertions;
+using GrowthBook.Api;
 using GrowthBook.MultiUser;
 using GrowthBook.MultiUser.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Xunit;
@@ -132,5 +140,120 @@ public class ApiInfoTests : UnitTest
             .Select(property => property.Name);
 
         offenders.Should().BeEmpty("adding a secret to a type meant for logging must not pass quietly");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task AWorkerWithNoHostFetchesFromTheDefaultHost(string apiHost)
+    {
+        var handler = new RecordingHandler();
+        using var worker = new FeatureRefreshWorker(
+            NullLogger<FeatureRefreshWorker>.Instance,
+            new RecordingHttpClientFactory(handler),
+            new GrowthBookConfigurationOptions { ApiHost = apiHost, ClientKey = Key, PreferServerSentEvents = false },
+            new InMemoryFeatureCache(60));
+
+        await worker.RefreshCacheFromApi();
+
+        handler.RequestedUris.Should().ContainSingle()
+            .Which.Should().Be($"https://cdn.growthbook.io/api/features/{Key}");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://cdn.example.com//")]
+    public async Task TheClientFetchesFromTheHostItReports(string apiHost)
+    {
+        var handler = new RecordingHandler();
+        using var client = new GrowthBookClient(new Options
+        {
+            ApiHost = apiHost,
+            ClientKey = Key,
+            BackgroundSync = false,
+            LoggerFactory = NullLoggerFactory.Instance,
+            HttpClientFactory = new RecordingHttpClientFactory(handler)
+        });
+
+        await client.InitializeAsync();
+
+        handler.RequestedUris.Should().ContainSingle()
+            .Which.Should().Be($"{client.GetApiInfo().ApiHost}/api/features/{Key}");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("https://cdn.example.com/")]
+    public void AnInstanceFetchesFromTheHostItReports(string apiHost)
+    {
+        var endpoints = new EndpointLogger();
+        using var loggerFactory = LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Trace);
+            builder.AddProvider(endpoints);
+        });
+
+        using var growthBook = new GrowthBook(new Context { ApiHost = apiHost, ClientKey = Key, LoggerFactory = loggerFactory });
+
+        endpoints.FeaturesEndpoints.Should().ContainSingle()
+            .Which.Should().Be($"{growthBook.GetApiInfo().ApiHost}/api/features/{Key}");
+    }
+
+    [Fact]
+    public void EveryDefaultHostIsTheReportedDefault()
+    {
+        new GrowthBookConfigurationOptions().ApiHost.Should().Be(ApiInfo.DefaultApiHost);
+        new Options().ApiHost.Should().Be(ApiInfo.DefaultApiHost);
+    }
+
+    private sealed class RecordingHandler : HttpMessageHandler
+    {
+        public List<string> RequestedUris { get; } = new List<string>();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            lock (RequestedUris)
+            {
+                RequestedUris.Add(request.RequestUri.ToString());
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"features\":{}}") });
+        }
+    }
+
+    private sealed class RecordingHttpClientFactory : HttpClientFactory
+    {
+        private readonly HttpMessageHandler _handler;
+
+        public RecordingHttpClientFactory(HttpMessageHandler handler) => _handler = handler;
+
+        protected internal override HttpClient CreateClient(Func<HttpClient, HttpClient> configure)
+            => configure(new HttpClient(_handler, disposeHandler: false));
+    }
+
+    private sealed class EndpointLogger : ILoggerProvider, ILogger
+    {
+        public List<string> FeaturesEndpoints { get; } = new List<string>();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (state is IEnumerable<KeyValuePair<string, object>> values
+                && formatter(state, exception).StartsWith("Features GrowthBook API endpoint:"))
+            {
+                lock (FeaturesEndpoints)
+                {
+                    FeaturesEndpoints.Add(values.First(value => value.Key == "FeaturesApiEndpoint").Value as string);
+                }
+            }
+        }
+
+        public void Dispose() { }
     }
 }

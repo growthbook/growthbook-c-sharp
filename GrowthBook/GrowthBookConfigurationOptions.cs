@@ -14,7 +14,7 @@ namespace GrowthBook
         /// <summary>
         /// The GrowthBook API Host. Optional. Defaults to the GrowthBook CDN.
         /// </summary>
-        public string ApiHost { get; set; } = "https://cdn.growthbook.io";
+        public string ApiHost { get; set; } = ApiInfo.DefaultApiHost;
 
         /// <summary>
         /// The number of seconds from a cache refresh to the cache becoming expired. Optional. Defaults to 60.
