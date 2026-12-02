@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -114,6 +115,14 @@ public class StateAccessorTests : UnitTest
     }
 
     [Fact]
+    public void AnUnsetUrlIsReportedAsEmptyRatherThanNull()
+    {
+        using var growthBook = NewInstance(context => context.Url = null);
+
+        growthBook.GetUrl().Should().BeEmpty();
+    }
+
+    [Fact]
     public void ItReportsTheStickyBucketAssignmentDocs()
     {
         using var growthBook = NewInstance(context => context.StickyBucketAssignmentDocs =
@@ -165,13 +174,26 @@ public class StateAccessorTests : UnitTest
     }
 
     [Fact]
-    public void TheAccessorsAreReachableThroughTheInterface()
+    public void TheAccessorsAreReachableThroughTheSeparateInterface()
     {
         using IGrowthBook growthBook = NewInstance();
 
-        growthBook.GetAttributes()["id"].ToString().Should().Be("u1");
-        growthBook.GetForcedVariations().Should().ContainKey("exp");
-        growthBook.GetUrl().Should().Be("https://example.com/pricing");
-        growthBook.GetStickyBucketAssignmentDocs().Should().NotBeNull();
+        growthBook.Should().BeAssignableTo<IGrowthBookStateSource>(
+            "a DI-injected consumer only sees IGrowthBook and asks for this with a type check");
+
+        var state = (IGrowthBookStateSource)growthBook;
+        state.GetAttributes()["id"].ToString().Should().Be("u1");
+        state.GetForcedVariations().Should().ContainKey("exp");
+        state.GetUrl().Should().Be("https://example.com/pricing");
+        state.GetStickyBucketAssignmentDocs().Should().NotBeNull();
+    }
+
+    [Fact]
+    public void IGrowthBookItselfIsUnchanged()
+    {
+        var accessors = typeof(IGrowthBookStateSource).GetMethods().Select(method => method.Name);
+
+        typeof(IGrowthBook).GetMethods().Select(method => method.Name).Should().NotContain(accessors,
+            "netstandard2.0 has no default interface members, so a new member would break every implementation of IGrowthBook");
     }
 }

@@ -24,7 +24,7 @@ namespace GrowthBook
     //  feature flagging and A/B testing platform.
     //  More info at https://www.growthbook.io
     /// </summary>
-    public class GrowthBook : IGrowthBook, IDisposable
+    public class GrowthBook : IGrowthBook, IGrowthBookStateSource, IDisposable
     {
         private static readonly IReadOnlyDictionary<string, int> EmptyForcedVariations =
             new ReadOnlyDictionary<string, int>(new Dictionary<string, int>());
@@ -486,7 +486,7 @@ namespace GrowthBook
         /// <inheritdoc />
         public string GetUrl()
         {
-            return Url;
+            return Url ?? string.Empty;
         }
 
         /// <inheritdoc />

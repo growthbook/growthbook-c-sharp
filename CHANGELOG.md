@@ -7,13 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Added `GetAttributes()`, `GetForcedVariations()`, `GetUrl()` and `GetStickyBucketAssignmentDocs()`, so live
-  evaluation state can be read back for a debug endpoint, a health check or an exporter. Each returns a snapshot:
-  attributes are deep-cloned because Newtonsoft has no immutable `JObject`, sticky documents are copied together
-  with their assignment maps since evaluation keeps writing to the live ones, and forced variations come back as a
-  read-only view, so a write throws rather than being silently lost. The mutable properties are unchanged, and
-  `UpdateAttributes` and `MergeAttributes` stay the only ways to change what an instance evaluates against.
-
 ## [2.0.0] - 2026-10-30
 
 - **Breaking:** condition evaluation is strict about types, matching SDK spec 0.10.0 (growthbook/growthbook#7379).
