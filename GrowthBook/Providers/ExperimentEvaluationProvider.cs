@@ -54,7 +54,7 @@ namespace GrowthBook.Providers
 
             // 3. Use the override value from the query string if one is specified.
 
-            if (!context.User.Url.IsNullOrWhitespace())
+            if (experiment.Key != null && !context.User.Url.IsNullOrWhitespace())
             {
                 var overrideValue = ExperimentUtilities.GetQueryStringOverride(experiment.Key, context.User.Url, experiment.Variations.Count);
 
@@ -71,7 +71,7 @@ namespace GrowthBook.Providers
 
             // Guarded because the dictionary refuses a null key, where the reference SDK's "key in
             // forcedVariations" simply reports false and carries on.
-            if (!string.IsNullOrEmpty(experiment.Key) && forcedVariations.TryGetValue(experiment.Key, out var variation))
+            if (experiment.Key != null && forcedVariations.TryGetValue(experiment.Key, out var variation))
             {
                 _logger.LogDebug("Found a forced variation value, creating experiment result from it");
                 return GetExperimentResult(experiment, context, variation, featureId: featureId);

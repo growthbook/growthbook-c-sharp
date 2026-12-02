@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using FluentAssertions;
 using GrowthBook.Evaluation;
@@ -145,6 +146,64 @@ public class AllResultsTests : UnitTest
             new UserContext { Attributes = JObject.FromObject(new { id = "user-1" }) });
 
         result.InExperiment.Should().BeTrue();
+    }
+
+    [Fact]
+    public void SubscribersHearAboutEveryRunOfAnExperimentWithNoKey()
+    {
+        using var growthBook = NewInstance();
+        var heard = 0;
+        using var subscription = growthBook.Subscribe((_, _) => heard++);
+
+        growthBook.Run(new Experiment { Variations = new JArray(0, 1), Coverage = 1d });
+        growthBook.Run(new Experiment { Variations = new JArray(0, 1), Coverage = 1d });
+
+        heard.Should().Be(2, "with no key there is nothing to compare a run against, so none is held back");
+    }
+
+    /// <summary>
+    /// A user that hashing alone puts in variation 0, so a result of 1 can only come from an override.
+    /// </summary>
+    private static string UserHashedIntoVariationZero(string experimentKey)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            using var plain = new GrowthBook(new Context { Attributes = JObject.FromObject(new { id = $"user-{i}" }) });
+            if (plain.Run(new Experiment { Key = experimentKey, Variations = new JArray(0, 1), Coverage = 1d }).VariationId == 0)
+            {
+                return $"user-{i}";
+            }
+        }
+
+        throw new InvalidOperationException("no user hashed into variation 0");
+    }
+
+    [Fact]
+    public void AnEmptyKeyIsStillAKey()
+    {
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = UserHashedIntoVariationZero("") }),
+            ForcedVariations = new Dictionary<string, int> { [""] = 1 }
+        });
+
+        var result = growthBook.Run(new Experiment { Key = "", Variations = new JArray(0, 1), Coverage = 1d });
+
+        result.VariationId.Should().Be(1, "only a null key breaks the dictionary, so \"\" is forced like any other key");
+        growthBook.GetAllResults().Should().ContainKey("");
+    }
+
+    [Fact]
+    public void AQueryParameterWithoutANameDoesNotForceAnExperimentWithNoKey()
+    {
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = UserHashedIntoVariationZero(null) }),
+            Url = "https://example.test/?1"
+        });
+
+        growthBook.Run(new Experiment { Variations = new JArray(0, 1), Coverage = 1d }).VariationId.Should().Be(0,
+            "ParseQueryString files a parameter without a name under the null key, which is not this experiment's");
     }
 
     [Fact]
