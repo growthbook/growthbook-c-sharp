@@ -182,7 +182,7 @@ namespace GrowthBook.MultiUser
 
         /// <inheritdoc />
         public StreamingStatus StreamingStatus =>
-            (_repository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
+            (_repository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Unknown;
 
         /// <summary>Cancels the background feature refresh worker and releases resources.</summary>
         public void Dispose()

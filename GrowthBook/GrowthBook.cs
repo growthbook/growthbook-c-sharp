@@ -90,7 +90,8 @@ namespace GrowthBook
                 CacheExpirationInSeconds = 60,
                 ClientKey = context.ClientKey,
                 DecryptionKey = context.DecryptionKey,
-                PreferServerSentEvents = true
+                PreferServerSentEvents = true,
+                StreamingRequested = false
             };
 
             // If they didn't want to include a logger factory, just create a basic one that will
@@ -485,7 +486,7 @@ namespace GrowthBook
 
         /// <inheritdoc />
         public StreamingStatus StreamingStatus =>
-            (_featureRepository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Disabled;
+            (_featureRepository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Unknown;
 
         /// <inheritdoc />
         public IDictionary<string, ExperimentAssignment> GetAllResults()

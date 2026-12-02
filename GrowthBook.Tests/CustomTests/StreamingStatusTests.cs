@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -10,6 +11,7 @@ using GrowthBook.MultiUser;
 using GrowthBook.MultiUser.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -107,12 +109,12 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
-    public void AWorkerThatReportsNothingReadsAsDisabled()
+    public void AWorkerThatReportsNothingReadsAsUnknown()
     {
         var repository = RepositoryWith(new StubWorker());
 
-        repository.StreamingStatus.State.Should().Be(StreamingState.Disabled,
-            "a worker that does not implement the interface simply has no streaming to report");
+        repository.StreamingStatus.State.Should().Be(StreamingState.Unknown,
+            "Disabled would claim streaming was not asked for, which the SDK cannot know about a custom worker");
     }
 
     [Fact]
@@ -142,15 +144,42 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
-    public void ARepositorySuppliedOnTheContextThatReportsNothingReadsAsDisabled()
+    public void ACustomRepositoryThatReportsNothingReadsAsUnknown()
     {
         using var growthBook = new GrowthBook(new Context
         {
             Attributes = JObject.FromObject(new { id = "user-1" }),
-            FeatureRepository = RepositoryWith(new StubWorker())
+            FeatureRepository = Substitute.For<IGrowthBookFeatureRepository>()
         });
 
-        growthBook.StreamingStatus.State.Should().Be(StreamingState.Disabled);
+        growthBook.StreamingStatus.State.Should().Be(StreamingState.Unknown);
+    }
+
+    [Fact]
+    public void TheClientWithACustomRepositoryThatReportsNothingReadsAsUnknown()
+    {
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "test-key",
+            LoggerFactory = NullLoggerFactory.Instance,
+            FeatureRepository = Substitute.For<IGrowthBookFeatureRepository>()
+        });
+
+        client.StreamingStatus.State.Should().Be(StreamingState.Unknown);
+    }
+
+    [Fact]
+    public void TheInstanceDoesNotCountItsOwnStreamingAsRequested()
+    {
+        using var growthBook = new GrowthBook(new Context { ClientKey = "test-key" });
+
+        var repository = typeof(GrowthBook).GetField("_featureRepository", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(growthBook);
+        var worker = typeof(FeatureRepository).GetField("_backgroundRefreshWorker", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(repository);
+        var config = (GrowthBookConfigurationOptions)typeof(FeatureRefreshWorker).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(worker);
+
+        config.PreferServerSentEvents.Should().BeTrue();
+        config.StreamingRequested.Should().BeFalse(
+            "GrowthBook prefers streaming without the application asking, so an API without it is not a misconfiguration to warn about");
     }
 
     [Fact]
@@ -224,7 +253,7 @@ public class StreamingStatusTests : UnitTest
             configure(new HttpClient(_handler, disposeHandler: false));
     }
 
-    private static FeatureRefreshWorker RealWorker(bool advertisesStreaming, ILogger<FeatureRefreshWorker> logger = null, HttpMessageHandler handler = null) =>
+    private static FeatureRefreshWorker RealWorker(bool advertisesStreaming, ILogger<FeatureRefreshWorker> logger = null, HttpMessageHandler handler = null, bool streamingRequested = true) =>
         new FeatureRefreshWorker(
             logger ?? NullLogger<FeatureRefreshWorker>.Instance,
             new StubHttpClientFactory(handler ?? new StubHandler(advertisesStreaming)),
@@ -232,7 +261,8 @@ public class StreamingStatusTests : UnitTest
             {
                 ApiHost = "https://cdn.growthbook.io",
                 ClientKey = "test-key",
-                PreferServerSentEvents = true
+                PreferServerSentEvents = true,
+                StreamingRequested = streamingRequested
             },
             new InMemoryFeatureCache(60));
 
@@ -288,6 +318,52 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
+    public async Task AnUnsupportedApiIsNotWarnedAboutWhenStreamingWasNotRequested()
+    {
+        var logger = new WarningLogger();
+        using var worker = RealWorker(advertisesStreaming: false, logger, streamingRequested: false);
+
+        await worker.RefreshCacheFromApi();
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
+        worker.StreamingStatus.Reason.Should().Contain("did not report support");
+        logger.Warnings.Should().BeEmpty("nobody opted in, so a plan or proxy without streaming is not a misconfiguration");
+    }
+
+    [Fact]
+    public async Task AReconnectIsNotWarnedAbout()
+    {
+        var logger = new WarningLogger();
+        var handler = new StreamingHandler(closesStreams: true);
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (worker.StreamingStatus.Reason?.Contains("being retried") != true && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+
+        worker.StreamingStatus.Reason.Should().Contain("being retried");
+        logger.Warnings.Should().BeEmpty("proxies drop long-lived connections routinely and the client comes back on its own");
+    }
+
+    [Fact]
+    public void AReasonIsWarnedAboutOnceWhateverTheErrorSays()
+    {
+        var logger = new WarningLogger();
+        using var worker = RealWorker(advertisesStreaming: true, logger);
+        var report = typeof(FeatureRefreshWorker).GetMethod("ReportStreamingUnavailable", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        report.Invoke(worker, new object[] { "the connection could not be opened", new HttpRequestException("host one refused"), true });
+        report.Invoke(worker, new object[] { "the connection could not be opened", new HttpRequestException("host two timed out"), true });
+
+        logger.Warnings.Should().ContainSingle("the reason is the same even though the error text differs");
+        worker.StreamingStatus.Reason.Should().Be("the connection could not be opened (host two timed out)");
+    }
+
+    [Fact]
     public async Task StoppingTheWorkerIsNotWarnedAbout()
     {
         var logger = new WarningLogger();
@@ -309,7 +385,10 @@ public class StreamingStatusTests : UnitTest
     /// </summary>
     private sealed class StreamingHandler : HttpMessageHandler
     {
+        private readonly bool _closesStreams;
         private readonly TaskCompletionSource<bool> _streamRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public StreamingHandler(bool closesStreams = false) => _closesStreams = closesStreams;
 
         public Task StreamRequested => _streamRequested.Task;
 
@@ -327,6 +406,11 @@ public class StreamingStatusTests : UnitTest
             }
 
             _streamRequested.TrySetResult(true);
+
+            if (_closesStreams)
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
+            }
 
             await Task.Delay(Timeout.Infinite, cancellationToken);
 
