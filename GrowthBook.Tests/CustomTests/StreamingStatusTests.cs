@@ -350,6 +350,79 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
+    public async Task AStreamThatNeverOpensIsWarnedAboutWithItsCause()
+    {
+        var logger = new WarningLogger();
+        var handler = new StreamingHandler(rejectsStreamsWith: System.Net.HttpStatusCode.Forbidden);
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForReason(worker, "could not be opened");
+
+        worker.StreamingStatus.Reason.Should().Contain("could not be opened").And.Contain("Forbidden");
+        logger.Warnings.Should().ContainSingle().Which.Should().Contain("could not be opened");
+        logger.Causes.Should().ContainSingle().Which.Should().Contain("Forbidden", "the warning has to say why the stream is not running");
+    }
+
+    [Fact]
+    public async Task AStreamThatNeverOpensIsNotWarnedAboutWhenStreamingWasNotRequested()
+    {
+        var logger = new WarningLogger();
+        var handler = new StreamingHandler(rejectsStreamsWith: System.Net.HttpStatusCode.Forbidden);
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler, streamingRequested: false);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForReason(worker, "could not be opened");
+
+        worker.StreamingStatus.Reason.Should().Contain("could not be opened");
+        logger.Warnings.Should().BeEmpty("nobody opted in, so the status carries it but nothing is warned");
+    }
+
+    [Fact]
+    public async Task TheClientWarnsWhenItsStreamNeverOpens()
+    {
+        var logger = new WarningLogger();
+        using var loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(new WorkerLoggerProvider(logger)));
+        var handler = new StreamingHandler(rejectsStreamsWith: System.Net.HttpStatusCode.Forbidden);
+
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "test-key",
+            BackgroundSync = true,
+            LoggerFactory = loggerFactory,
+            HttpClientFactory = new StubHttpClientFactory(handler)
+        });
+
+        await client.InitializeAsync();
+        await WaitForReason(client, "could not be opened");
+
+        client.StreamingStatus.Reason.Should().Contain("could not be opened").And.Contain("Forbidden");
+        logger.Warnings.Should().ContainSingle("BackgroundSync is a real opt-in").Which.Should().Contain("could not be opened");
+        logger.Causes.Should().ContainSingle().Which.Should().Contain("Forbidden");
+    }
+
+    private static async Task WaitForReason(IStreamingStatusSource source, string reason)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (source.StreamingStatus.Reason?.Contains(reason) != true && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+    }
+
+    private sealed class WorkerLoggerProvider : ILoggerProvider
+    {
+        private readonly WarningLogger _workerLogger;
+
+        public WorkerLoggerProvider(WarningLogger workerLogger) => _workerLogger = workerLogger;
+
+        public ILogger CreateLogger(string categoryName) =>
+            categoryName == typeof(FeatureRefreshWorker).FullName ? _workerLogger : NullLogger.Instance;
+
+        public void Dispose() { }
+    }
+
+    [Fact]
     public void AReasonIsWarnedAboutOnceWhateverTheErrorSays()
     {
         var logger = new WarningLogger();
@@ -386,9 +459,14 @@ public class StreamingStatusTests : UnitTest
     private sealed class StreamingHandler : HttpMessageHandler
     {
         private readonly bool _closesStreams;
+        private readonly System.Net.HttpStatusCode? _rejectsStreamsWith;
         private readonly TaskCompletionSource<bool> _streamRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public StreamingHandler(bool closesStreams = false) => _closesStreams = closesStreams;
+        public StreamingHandler(bool closesStreams = false, System.Net.HttpStatusCode? rejectsStreamsWith = null)
+        {
+            _closesStreams = closesStreams;
+            _rejectsStreamsWith = rejectsStreamsWith;
+        }
 
         public Task StreamRequested => _streamRequested.Task;
 
@@ -407,6 +485,11 @@ public class StreamingStatusTests : UnitTest
 
             _streamRequested.TrySetResult(true);
 
+            if (_rejectsStreamsWith is System.Net.HttpStatusCode rejection)
+            {
+                return new HttpResponseMessage(rejection);
+            }
+
             if (_closesStreams)
             {
                 return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
@@ -421,6 +504,18 @@ public class StreamingStatusTests : UnitTest
     private sealed class WarningLogger : ILogger<FeatureRefreshWorker>
     {
         private readonly List<string> _warnings = new List<string>();
+        private readonly List<string> _causes = new List<string>();
+
+        public IReadOnlyList<string> Causes
+        {
+            get
+            {
+                lock (_warnings)
+                {
+                    return _causes.ToArray();
+                }
+            }
+        }
 
         public IReadOnlyList<string> Warnings
         {
@@ -447,6 +542,7 @@ public class StreamingStatusTests : UnitTest
             lock (_warnings)
             {
                 _warnings.Add(formatter(state, exception));
+                _causes.Add(exception?.Message);
             }
         }
     }
