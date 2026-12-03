@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using GrowthBook.Evaluation;
 using GrowthBook.MultiUser;
 using GrowthBook.MultiUser.Configuration;
+using GrowthBook.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -255,4 +257,88 @@ public class AllResultsTests : UnitTest
         growthBook.GetAllResults().Should().ContainKey("first-experiment",
             "a DI-injected consumer serving a debug endpoint only sees IGrowthBook");
     }
+
+    [Fact]
+    public void AnExperimentWithNoKeyBucketsUsersAsTheJavaScriptSdkDoes()
+    {
+        var users = Enumerable.Range(0, 50).Select(i => $"user-{i}").ToList();
+
+        int[] Variations(string key) => users.Select(id =>
+        {
+            using var growthBook = new GrowthBook(new Context { Attributes = JObject.FromObject(new { id }) });
+            return growthBook.Run(new Experiment { Key = key, Variations = new JArray(0, 1), Coverage = 1d }).VariationId;
+        }).ToArray();
+
+        Variations(null).Should().Equal(Variations("undefined"),
+            "the JavaScript SDK hashes a missing key, with no seed, as the text \"undefined\"");
+    }
+
+    [Fact]
+    public void AnExperimentWithNoKeyDoesNotReuseTheStickyAssignmentOfAnEmptyKey()
+    {
+        var user = UserHashedIntoVariationZero(null);
+        var service = new InMemoryStickyBucketService();
+        service.SaveAssignments(new StickyAssignmentsDocument("id", user, new Dictionary<string, string> { ["__0"] = "1" }));
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = user }),
+            StickyBucketService = service
+        });
+
+        var result = growthBook.Run(new Experiment
+        {
+            Variations = new JArray(0, 1),
+            Coverage = 1d,
+            Meta = new List<VariationMeta> { new VariationMeta { Key = "0" }, new VariationMeta { Key = "1" } }
+        });
+
+        result.VariationId.Should().Be(0, "\"__0\" belongs to the experiment whose key is empty");
+        result.StickyBucketUsed.Should().BeFalse();
+        service.GetAssignments("id", user).Assignments.Should().Contain(new KeyValuePair<string, string>("undefined__0", "0"))
+            .And.Contain(new KeyValuePair<string, string>("__0", "1"));
+    }
+
+    [Fact]
+    public void AnExperimentWithNoKeyIsTrackedApartFromAnEmptyKey()
+    {
+        var tracked = new List<string>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            TrackingCallback = (experiment, _) => tracked.Add(experiment.Key ?? "(none)")
+        });
+
+        growthBook.Run(EveryoneInVariationZero(null));
+        growthBook.Run(EveryoneInVariationZero(""));
+        growthBook.Run(EveryoneInVariationZero(null));
+
+        tracked.Should().Equal("(none)", "");
+    }
+
+    [Fact]
+    public void TheClientTracksAnExperimentWithNoKeyApartFromAnEmptyKey()
+    {
+        var tracked = new List<string>();
+
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "sdk-test",
+            BackgroundSync = false,
+            LoggerFactory = NullLoggerFactory.Instance,
+            TrackingCallback = (experiment, _) => tracked.Add(experiment.Key ?? "(none)")
+        });
+
+        var user = new UserContext { Attributes = JObject.FromObject(new { id = "user-1" }), TrackedExperiments = new HashSet<string>() };
+
+        client.Run(EveryoneInVariationZero(null), user);
+        client.Run(EveryoneInVariationZero(""), user);
+        client.Run(EveryoneInVariationZero(null), user);
+
+        tracked.Should().Equal("(none)", "");
+    }
+
+    private static Experiment EveryoneInVariationZero(string key) =>
+        new Experiment { Key = key, Variations = new JArray(0, 1), Weights = new List<double> { 1, 0 }, Coverage = 1d };
 }

@@ -193,7 +193,7 @@ namespace GrowthBook.Providers
 
             // 9. Attempt to assign this run to an experiment variation.
 
-            var hash = HashUtilities.Hash(experiment.Seed ?? experiment.Key, hashValue, experiment.HashVersion);
+            var hash = HashUtilities.Hash(experiment.Seed ?? ExperimentUtilities.KeyAsText(experiment.Key), hashValue, experiment.HashVersion);
 
             if (hash is null)
             {
@@ -358,7 +358,7 @@ namespace GrowthBook.Providers
         /// </summary>
         internal static string GetTrackingKey(Experiment experiment, ExperimentResult result)
         {
-            return result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+            return result.HashAttribute + result.HashValue + ExperimentUtilities.KeyAsText(experiment.Key) + result.VariationId;
         }
 
         /// <summary>

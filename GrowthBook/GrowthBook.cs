@@ -736,7 +736,7 @@ namespace GrowthBook
                 return;
             }
 
-            string key = result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+            string key = ExperimentEvaluationProvider.GetTrackingKey(experiment, result);
 
             // Use atomic operations to prevent race conditions in concurrent scenarios
             bool shouldTrack = false;
