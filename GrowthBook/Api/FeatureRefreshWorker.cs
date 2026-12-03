@@ -115,7 +115,7 @@ namespace GrowthBook.Api
 
                 if (!_isServerSentEventsEnabled)
                 {
-                    ReportStreamingUnavailable("the API did not report support for server sent events", warn: _config.StreamingRequested);
+                    ReportStreamingUnavailable("the API did not report support for server sent events");
                 }
 
                 EnsureCorrectRefreshModeIsActive();
@@ -212,6 +212,9 @@ namespace GrowthBook.Api
                 var token = _refreshWorkerCancellation.Token;
 
                 _sseClient = client;
+
+                var hasConnected = false;
+                Exception lastConnectionError = null;
             
                 client.AddEventListener(null, async (sseEvent) =>
                 {
@@ -239,6 +242,7 @@ namespace GrowthBook.Api
                     switch (status)
                     {
                         case SSEConnectionStatus.Connected:
+                            hasConnected = true;
                             Volatile.Write(ref _streamingStatus, StreamingStatus.Active);
                             break;
 
@@ -247,7 +251,14 @@ namespace GrowthBook.Api
                             break;
 
                         case SSEConnectionStatus.Reconnecting:
-                            ReportStreamingUnavailable("the connection dropped and is being retried", warn: false);
+                            if (hasConnected)
+                            {
+                                ReportStreamingUnavailable("the connection dropped and is being retried", warn: false);
+                            }
+                            else
+                            {
+                                ReportStreamingUnavailable("the connection could not be opened", lastConnectionError);
+                            }
                             break;
 
                         case SSEConnectionStatus.Failed:
@@ -258,6 +269,7 @@ namespace GrowthBook.Api
 
                 client.ConnectionError += (exception) =>
                 {
+                    lastConnectionError = exception;
                     _logger.LogError(exception, "SSE connection error occurred");
                 };
 
@@ -323,14 +335,12 @@ namespace GrowthBook.Api
 
         private void ReportStreamingUnavailable(string reason, Exception exception = null, bool warn = true)
         {
-            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(exception is null ? reason : $"{reason} ({exception.Message})"));
-
-            if (!warn || !_reportedStreamingReasons.TryAdd(reason, true))
+            if (warn && _config.StreamingRequested && _reportedStreamingReasons.TryAdd(reason, true))
             {
-                return;
+                _logger.LogWarning(exception, "Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
             }
 
-            _logger.LogWarning(exception, "Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
+            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(exception is null ? reason : $"{reason} ({exception.Message})"));
         }
 
 
