@@ -35,17 +35,16 @@ public class StandardCasesMetadataTests
     {
         "savedGroupReferencesV2.evalCondition",
         "savedGroupReferencesV2.feature",
-        "savedGroupReferencesV2.run"
+        "savedGroupReferencesV2.run",
+        "savedGroupReferencesRemote.evalCondition",
+        "savedGroupReferencesRemote.feature"
     };
 
     private static readonly HashSet<string> IntentionallyUntestedCategories = new HashSet<string>
     {
         "urlRedirect",
         // Contextual bandits aren't implemented in this SDK yet
-        "contextualBandit",
-        // Remote saved groups (the savedGroupReferencesRemote capability) aren't implemented in this SDK yet
-        "savedGroupReferencesRemote.evalCondition",
-        "savedGroupReferencesRemote.feature"
+        "contextualBandit"
     };
 
     [Fact]

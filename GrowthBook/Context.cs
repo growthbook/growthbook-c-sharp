@@ -66,6 +66,17 @@ namespace GrowthBook
         public JObject Attributes { get; set; } = new JObject();
 
         /// <summary>
+        /// The user's remote saved groups, for example from your back end's resolver. Takes precedence over a
+        /// <c>__gb_remoteGroupIds</c> attribute.
+        /// </summary>
+        /// <remarks>
+        /// Leave this null rather than empty when the groups have not been resolved. GrowthBook writes "not in group"
+        /// rules so that they fail while the IDs are missing, but an empty list says the user was checked and belongs
+        /// to none, so every one of those rules passes.
+        /// </remarks>
+        public IList<string> RemoteGroupIds { get; set; }
+
+        /// <summary>
         /// The URL of the current page.
         /// </summary>
         public string Url { get; set; }
@@ -185,6 +196,7 @@ namespace GrowthBook
                 ClientKey = this.ClientKey,
                 DecryptionKey = this.DecryptionKey,
                 Attributes = this.Attributes?.DeepClone() as JObject ?? new JObject(),
+                RemoteGroupIds = this.RemoteGroupIds?.ToList(),
                 Url = this.Url,
                 Features = new Dictionary<string, Feature>(this.Features ?? new Dictionary<string, Feature>()),
                 Experiments = this.Experiments?.ToList(),

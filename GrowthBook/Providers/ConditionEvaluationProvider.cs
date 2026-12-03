@@ -229,6 +229,8 @@ namespace GrowthBook.Providers
             List,
             /// <summary>A condition on the attributes.</summary>
             Condition,
+            /// <summary>A group whose member IDs live outside the payload.</summary>
+            Remote,
             /// <summary>A group type added after this SDK was built.</summary>
             Unknown
         }
@@ -239,6 +241,8 @@ namespace GrowthBook.Providers
         private sealed class ResolvedSavedGroup
         {
             public SavedGroupKind Kind { get; set; }
+            /// <summary>The group's id, which a remote group's members carry among their remote group IDs.</summary>
+            public string Id { get; set; }
             public string AttributeKey { get; set; }
             public JArray Values { get; set; }
             public JObject Condition { get; set; }
@@ -310,6 +314,19 @@ namespace GrowthBook.Providers
                 };
             }
 
+            if (type == "remote")
+            {
+                // Checking another attribute needs a derived group, which the payload names separately
+                var ownAttributeKey = entry["attributeKey"]?.Type == JTokenType.String ? entry["attributeKey"].ToString() : null;
+
+                if (attributeKey != null && attributeKey.ToString() != ownAttributeKey)
+                {
+                    return invalid;
+                }
+
+                return new ResolvedSavedGroup { Kind = SavedGroupKind.Remote, Id = id };
+            }
+
             return new ResolvedSavedGroup { Kind = SavedGroupKind.Unknown };
         }
 
@@ -329,6 +346,8 @@ namespace GrowthBook.Providers
                     return IsIn(group.Values, GetPath(attributes, group.AttributeKey));
                 case SavedGroupKind.Condition:
                     return EvalCondition(attributes, group.Condition, group.ConditionContext);
+                case SavedGroupKind.Remote:
+                    return HasRemoteGroupId(attributes, group.Id);
                 case SavedGroupKind.Unknown:
                     // A client SDK may support it
                     return null;
@@ -336,6 +355,17 @@ namespace GrowthBook.Providers
                     return false;
             }
         }
+
+        /// <summary>
+        /// Checks whether the user's remote group IDs include the given group.
+        /// </summary>
+        /// <remarks>
+        /// Membership is only ever read from an array of IDs. Anything else - absent, a single string, an object - means
+        /// the user's groups were not resolved, so they are in none of them.
+        /// </remarks>
+        private static bool HasRemoteGroupId(JToken attributes, string id) =>
+            GetPath(attributes, RemoteSavedGroups.RemoteGroupIdsAttribute) is JArray groupIds
+            && groupIds.Any(x => x.Type == JTokenType.String && x.ToString() == id);
 
         /// <summary>
         /// Checks if attributeValue is an array, and if so at least one of the array items must match the expected value.
@@ -763,6 +793,12 @@ namespace GrowthBook.Providers
                     return IsIn(group.Values, GetPath(attributes, group.AttributeKey));
                 case SavedGroupKind.Condition:
                     return prune(attributes, group.Condition, group.ConditionContext);
+                case SavedGroupKind.Remote:
+                    if (!IsKnown(attributes, RemoteSavedGroups.RemoteGroupIdsAttribute))
+                    {
+                        return null;
+                    }
+                    return HasRemoteGroupId(attributes, group.Id);
                 case SavedGroupKind.Unknown:
                     return null;
                 default:

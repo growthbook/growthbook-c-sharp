@@ -266,6 +266,9 @@ public class Context
     /// Map of user attributes that are used to assign variations.
     public JObject Attributes { get; set; } = new JObject();
 
+    /// The user's remote saved groups. Leave null while they are unresolved; an empty list means none.
+    public IList<string> RemoteGroupIds { get; set; }
+
     /// The URL of the current page.
     public string Url { get; set; }
 

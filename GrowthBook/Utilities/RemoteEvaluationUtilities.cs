@@ -25,7 +25,13 @@ namespace GrowthBook.Utilities
             var baseKey = $"{context.ApiHost?.TrimEnd('/')}||{context.ClientKey}";
 
             // Get relevant attributes for cache key
-            var relevantAttributes = GetRelevantAttributes(context.Attributes, context.CacheKeyAttributes);
+            var attributes = RemoteSavedGroups.WithRemoteGroupIds(context.Attributes, context.RemoteGroupIds);
+            var relevantAttributes = GetRelevantAttributes(attributes, context.CacheKeyAttributes);
+
+            if (attributes?[RemoteSavedGroups.RemoteGroupIdsAttribute] is JToken remoteGroupIds)
+            {
+                relevantAttributes[RemoteSavedGroups.RemoteGroupIdsAttribute] = remoteGroupIds.DeepClone();
+            }
 
             // Get forced variations
             var forcedVariations = context.ForcedVariations ?? new Dictionary<string, int>();

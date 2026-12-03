@@ -26,6 +26,7 @@ namespace GrowthBook.MultiUser
         private readonly FeatureEvaluationProvider _featureEvaluator;
         private readonly ExperimentEvaluationProvider _experimentEvaluator;
         private readonly ILogger<GrowthBookClient> _logger;
+        private int _warnedMissingRemoteGroupIds;
         private readonly ILoggerFactory _loggerFactory;
         private readonly bool _ownsLoggerFactory;
         private readonly bool _ownsRepository;
@@ -293,6 +294,7 @@ namespace GrowthBook.MultiUser
             {
                 Attributes = userContext?.Attributes ?? new JObject(),
                 AttributeOverrides = userContext?.AttributeOverrides,
+                RemoteGroupIds = userContext?.RemoteGroupIds,
                 ForcedVariations = userContext?.ForcedVariations,
                 TrackingCallback = userContext?.TrackingCallback,
                 StickyBucketService = stickyBucketService,
@@ -304,6 +306,13 @@ namespace GrowthBook.MultiUser
             };
 
             var context = new EvaluationContext(global, user);
+
+            if (Volatile.Read(ref _warnedMissingRemoteGroupIds) == 0
+                && RemoteSavedGroups.IsMissingRemoteGroupIds(context.GetAttributes(), user.RemoteGroupIds, global.SavedGroups)
+                && Interlocked.Exchange(ref _warnedMissingRemoteGroupIds, 1) == 0)
+            {
+                _logger.LogWarning("The payload has remote saved groups, but the user has no remote group IDs. Rules using them won't match. See UserContext.RemoteGroupIds.");
+            }
 
             if (stickyBucketService != null && stickyBucketDocs == null)
             {

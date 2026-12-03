@@ -51,6 +51,8 @@ namespace GrowthBook.Evaluation
             if (User.AttributeOverrides != null)
                 foreach (var prop in User.AttributeOverrides.Properties())
                     result[prop.Name] = prop.Value;
+            if (User.RemoteGroupIds != null)
+                result[RemoteSavedGroups.RemoteGroupIdsAttribute] = new JArray(User.RemoteGroupIds);
 
             _attributes = result;
 
