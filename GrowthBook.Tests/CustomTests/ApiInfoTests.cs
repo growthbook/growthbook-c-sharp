@@ -201,6 +201,45 @@ public class ApiInfoTests : UnitTest
     }
 
     [Fact]
+    public void ChangingTheContextAfterConstructionDoesNotChangeTheReportedValues()
+    {
+        var context = new Context { ApiHost = Host, ClientKey = Key };
+        using var growthBook = new GrowthBook(context);
+
+        context.ApiHost = "https://other.example.com";
+        context.ClientKey = "sdk-other";
+
+        growthBook.GetApiInfo().ApiHost.Should().Be(Host, "features are still fetched from the host the instance was built with");
+        growthBook.GetClientKey().Should().Be(Key);
+    }
+
+    [Fact]
+    public void ChangingTheOptionsAfterConstructionDoesNotChangeTheReportedValues()
+    {
+        var options = new Options { ApiHost = Host, ClientKey = Key, LoggerFactory = NullLoggerFactory.Instance };
+        using var client = new GrowthBookClient(options);
+
+        options.ApiHost = "https://other.example.com";
+        options.ClientKey = "sdk-other";
+
+        client.GetApiInfo().ApiHost.Should().Be(Host, "features are still fetched from the host the client was built with");
+        client.GetClientKey().Should().Be(Key);
+    }
+
+    [Fact]
+    public void ACustomSourceCanBuildApiInfoWithTheSameRules()
+    {
+        var constructor = typeof(ApiInfo).GetConstructor(new[] { typeof(string), typeof(string) });
+
+        constructor.Should().NotBeNull("a decorator or a test fake implementing IGrowthBookApiInfoSource has to return one");
+        constructor.IsPublic.Should().BeTrue("a decorator or a test fake implementing IGrowthBookApiInfoSource has to return one");
+
+        var info = (ApiInfo)constructor.Invoke(new object[] { "", null });
+        info.ApiHost.Should().Be("https://cdn.growthbook.io");
+        info.ClientKey.Should().BeEmpty();
+    }
+
+    [Fact]
     public void EveryDefaultHostIsTheReportedDefault()
     {
         new GrowthBookConfigurationOptions().ApiHost.Should().Be(ApiInfo.DefaultApiHost);

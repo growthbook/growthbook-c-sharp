@@ -42,6 +42,7 @@ namespace GrowthBook
         private readonly ILoggerFactory _loggerFactory;
         private readonly bool _ownsLoggerFactory;
         private readonly Context _context;
+        private readonly ApiInfo _apiInfo;
 
         /// <summary>
         /// Whether there is anywhere to fetch features from at all.
@@ -63,6 +64,7 @@ namespace GrowthBook
             ValidateRemoteEvaluationConfiguration(context);
 
             _context = context;
+            _apiInfo = new ApiInfo(context.ApiHost, context.ClientKey);
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
             Enabled = context.Enabled;
             Attributes = context.Attributes;
@@ -490,7 +492,7 @@ namespace GrowthBook
         }
 
         /// <inheritdoc />
-        public ApiInfo GetApiInfo() => new ApiInfo(_context.ApiHost, _context.ClientKey);
+        public ApiInfo GetApiInfo() => _apiInfo;
 
         /// <inheritdoc />
         public string GetClientKey() => GetApiInfo().ClientKey;

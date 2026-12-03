@@ -8,7 +8,10 @@ namespace GrowthBook
     {
         internal const string DefaultApiHost = "https://cdn.growthbook.io";
 
-        internal ApiInfo(string apiHost, string clientKey)
+        /// <summary>
+        /// Creates the API info for a host and client key, applying the same default host and empty key rules.
+        /// </summary>
+        public ApiInfo(string apiHost, string clientKey)
         {
             ApiHost = ResolveApiHost(apiHost);
             ClientKey = clientKey ?? string.Empty;

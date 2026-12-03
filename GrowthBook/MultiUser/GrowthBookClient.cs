@@ -21,6 +21,7 @@ namespace GrowthBook.MultiUser
     public class GrowthBookClient : IGrowthBookApiInfoSource, IDisposable
     {
         private readonly Options _options;
+        private readonly ApiInfo _apiInfo;
         private readonly IGrowthBookFeatureRepository _repository;
         private readonly IConditionEvaluationProvider _conditionEvaluator;
         private readonly FeatureEvaluationProvider _featureEvaluator;
@@ -48,6 +49,7 @@ namespace GrowthBook.MultiUser
         public GrowthBookClient(Options options)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
+            _apiInfo = new ApiInfo(options.ApiHost, options.ClientKey);
 
             if (options.LoggerFactory != null)
             {
@@ -181,7 +183,7 @@ namespace GrowthBook.MultiUser
         }
 
         /// <inheritdoc />
-        public ApiInfo GetApiInfo() => new ApiInfo(_options.ApiHost, _options.ClientKey);
+        public ApiInfo GetApiInfo() => _apiInfo;
 
         /// <inheritdoc />
         public string GetClientKey() => GetApiInfo().ClientKey;
