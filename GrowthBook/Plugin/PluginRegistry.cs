@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 
@@ -21,6 +22,7 @@ namespace GrowthBook.Plugin
         private readonly IList<IFeatureEvaluatedPlugin> _featureEvaluated;
         private readonly IReadOnlyList<IGrowthBookPlugin> _sharedPlugins;
         private readonly ILogger _logger;
+        private static readonly ConditionalWeakTable<IGrowthBookPlugin, InitState> InitStates = new ConditionalWeakTable<IGrowthBookPlugin, InitState>();
 
         public bool IsEmpty => _plugins.Count == 0;
 
@@ -56,7 +58,7 @@ namespace GrowthBook.Plugin
                         multiUserAware.MarkShared();
                     }
 
-                    plugin.Init();
+                    InitOnce(plugin);
                 }
                 catch (Exception ex)
                 {
@@ -127,9 +129,45 @@ namespace GrowthBook.Plugin
                 {
                     _logger?.LogWarning(ex, "Plugin {Plugin} Close failed", plugin.GetType().Name);
                 }
+                finally
+                {
+                    MarkClosed(plugin);
+                }
             }
         }
 
         private bool IsShared(IGrowthBookPlugin plugin) => _sharedPlugins.Any(shared => ReferenceEquals(shared, plugin));
+
+        private static void InitOnce(IGrowthBookPlugin plugin)
+        {
+            var state = InitStates.GetValue(plugin, _ => new InitState());
+
+            lock (state)
+            {
+                if (state.Initialized)
+                {
+                    return;
+                }
+
+                state.Initialized = true;
+                plugin.Init();
+            }
+        }
+
+        private static void MarkClosed(IGrowthBookPlugin plugin)
+        {
+            if (InitStates.TryGetValue(plugin, out var state))
+            {
+                lock (state)
+                {
+                    state.Initialized = false;
+                }
+            }
+        }
+
+        private sealed class InitState
+        {
+            public bool Initialized;
+        }
     }
 }

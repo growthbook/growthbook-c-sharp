@@ -2,6 +2,7 @@
 // purpose: it still ships and still has to work.
 #pragma warning disable CS0618
 using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -473,7 +474,9 @@ namespace GrowthBook.Tests.CustomTests
 
             var sent = false;
 
-            for (var attempt = 0; attempt < 250 && !sent; attempt++)
+            var deadline = Stopwatch.StartNew();
+
+            while (!sent && deadline.Elapsed < TimeSpan.FromSeconds(30))
             {
                 plugin.OnFeatureEvaluated("hot", MakeFeatureResult(), null);
 
@@ -557,6 +560,7 @@ namespace GrowthBook.Tests.CustomTests
                 ClientKey = "k",
                 HttpClient = new HttpClient(handler),
                 BatchSize = 1,
+                CloseTimeout = TimeSpan.FromSeconds(30),
             });
 
             plugin.Init();
@@ -573,11 +577,6 @@ namespace GrowthBook.Tests.CustomTests
         /// An event arriving after the final drain would sit in a buffer nothing will flush again. It
         /// has to be refused, and the refusal has to be visible - otherwise the event simply disappears.
         /// </summary>
-        /// <remarks>
-        /// The guard lives inside the enqueue lock, which is what closes the window between the final
-        /// drain and the flag being set. That interleaving cannot be forced from a test, so what is
-        /// asserted here is the guard running at all.
-        /// </remarks>
         [Fact]
         public void AnEventArrivingAfterCloseIsRefusedRatherThanBuffered()
         {
@@ -603,6 +602,55 @@ namespace GrowthBook.Tests.CustomTests
             lock (handler.Posts)
             {
                 handler.Posts.SelectMany(p => p).Should().HaveCount(1, "only the event sent before the close");
+            }
+        }
+
+        /// <summary>
+        /// Events arriving while Close runs: each one is either in the final batch or refused. An event checked
+        /// against the closed flag before taking the lock could be added after the final drain and be neither.
+        /// </summary>
+        [Fact]
+        public void AnEventRacingCloseIsEitherSentOrRefused()
+        {
+            for (var round = 0; round < 20; round++)
+            {
+                var handler = new CapturingHandler(expectedPosts: 1);
+                var logger = new CapturingLogger();
+                var plugin = new GrowthBookTrackingPlugin(new TrackingPluginConfig
+                {
+                    ClientKey = "k",
+                    HttpClient = new HttpClient(handler),
+                    BatchSize = 1_000_000,
+                    BatchTimeout = TimeSpan.FromHours(1),
+                    CloseTimeout = TimeSpan.FromSeconds(30),
+                }, logger);
+                plugin.Init();
+
+                var submitted = 0;
+                var stop = false;
+                var producers = Enumerable.Range(0, 4).Select(_ => new Thread(() =>
+                {
+                    while (!Volatile.Read(ref stop))
+                    {
+                        var n = Interlocked.Increment(ref submitted);
+                        plugin.OnFeatureEvaluated("f" + n, MakeFeatureResult(), null);
+                    }
+                })).ToList();
+
+                producers.ForEach(t => t.Start());
+                SpinWait.SpinUntil(() => Volatile.Read(ref submitted) >= 200, TimeSpan.FromSeconds(30));
+
+                plugin.Close();
+
+                Volatile.Write(ref stop, true);
+                producers.ForEach(t => t.Join());
+
+                int sent;
+                lock (handler.Posts) sent = handler.Posts.Sum(p => p.Count);
+                int refused;
+                lock (logger.Messages) refused = logger.Messages.Count(m => m.Contains("the plugin is closed"));
+
+                (sent + refused).Should().Be(submitted, $"in round {round} every event was either sent or refused");
             }
         }
 
@@ -663,7 +711,7 @@ namespace GrowthBook.Tests.CustomTests
         [Fact]
         public void BatchesStopBeingQueuedOnceTheLimitIsReached()
         {
-            using var gate = new ManualResetEventSlim(false);
+            var gate = new AsyncGate();
 
             var handler = new GatedHandler(gate);
 
@@ -682,7 +730,7 @@ namespace GrowthBook.Tests.CustomTests
                 plugin.OnFeatureEvaluated($"flag-{i}", MakeFeatureResult(), null);
             }
 
-            gate.Set();
+            gate.Open();
             plugin.Close();
 
             handler.Sends.Should().BeLessOrEqualTo(3,
@@ -788,7 +836,7 @@ namespace GrowthBook.Tests.CustomTests
         [Fact]
         public void AnEventInADroppedBatchIsSentTheNextTimeItHappens()
         {
-            using var gate = new ManualResetEventSlim(false);
+            var gate = new AsyncGate();
 
             var handler = new RecordingGatedHandler(gate);
 
@@ -801,13 +849,15 @@ namespace GrowthBook.Tests.CustomTests
             plugin.OnFeatureEvaluated("first", MakeFeatureResult(), null);
             plugin.OnFeatureEvaluated("hot", MakeFeatureResult(), null);
 
-            gate.Set();
+            gate.Open();
 
             // The queue frees up once the first send has finished, which a test cannot observe
             // directly; each attempt before that is dropped and forgotten again.
             var sent = false;
 
-            for (var attempt = 0; attempt < 250 && !sent; attempt++)
+            var deadline = Stopwatch.StartNew();
+
+            while (!sent && deadline.Elapsed < TimeSpan.FromSeconds(30))
             {
                 plugin.OnFeatureEvaluated("hot", MakeFeatureResult(), null);
 
@@ -833,12 +883,14 @@ namespace GrowthBook.Tests.CustomTests
 
             plugin.OnFeatureEvaluated("hot", MakeFeatureResult(), null);
 
-            SpinWait.SpinUntil(() => handler.Attempts >= 1, TimeSpan.FromSeconds(5)).Should().BeTrue("the first batch is sent");
+            SpinWait.SpinUntil(() => handler.Attempts >= 1, TimeSpan.FromSeconds(30)).Should().BeTrue("the first batch is sent");
 
             // The batch is forgotten once its send has finished, which a test cannot observe directly.
             var sent = false;
 
-            for (var attempt = 0; attempt < 250 && !sent; attempt++)
+            var deadline = Stopwatch.StartNew();
+
+            while (!sent && deadline.Elapsed < TimeSpan.FromSeconds(30))
             {
                 plugin.OnFeatureEvaluated("hot", MakeFeatureResult(), null);
 
@@ -858,7 +910,7 @@ namespace GrowthBook.Tests.CustomTests
         [Fact]
         public void AFailedSendDoesNotForgetALaterOccurrenceStillQueued()
         {
-            using var gate = new ManualResetEventSlim(false);
+            var gate = new AsyncGate();
             var handler = new GatedFailsFirstHandler(gate);
             var plugin = NewPlugin(handler, c =>
             {
@@ -867,13 +919,13 @@ namespace GrowthBook.Tests.CustomTests
             });
 
             plugin.OnFeatureEvaluated("a", MakeFeatureResult(), null);
-            SpinWait.SpinUntil(() => handler.Attempts >= 1, TimeSpan.FromSeconds(5)).Should().BeTrue("the first send is under way");
+            SpinWait.SpinUntil(() => handler.Attempts >= 1, TimeSpan.FromSeconds(30)).Should().BeTrue("the first send is under way");
 
             plugin.OnFeatureEvaluated("b", MakeFeatureResult(), null);
             plugin.OnFeatureEvaluated("a", MakeFeatureResult(), null);
 
-            gate.Set();
-            SpinWait.SpinUntil(() => handler.Attempts >= 3, TimeSpan.FromSeconds(5)).Should().BeTrue("all three batches are sent");
+            gate.Open();
+            SpinWait.SpinUntil(() => handler.Attempts >= 3, TimeSpan.FromSeconds(30)).Should().BeTrue("all three batches are sent");
 
             plugin.OnFeatureEvaluated("a", MakeFeatureResult(), null);
             plugin.Close();
@@ -992,22 +1044,34 @@ namespace GrowthBook.Tests.CustomTests
             }
         }
 
+        /// <summary>
+        /// Holds a send without holding a thread, so a gated test does not starve the thread pool on one core.
+        /// </summary>
+        private sealed class AsyncGate
+        {
+            private readonly TaskCompletionSource<bool> _opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public void Open() => _opened.TrySetResult(true);
+
+            public Task WaitAsync() => Task.WhenAny(_opened.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        }
+
         private sealed class GatedHandler : HttpMessageHandler
         {
-            private readonly ManualResetEventSlim _gate;
+            private readonly AsyncGate _gate;
             private int _sends;
 
-            public GatedHandler(ManualResetEventSlim gate) => _gate = gate;
+            public GatedHandler(AsyncGate gate) => _gate = gate;
 
             public int Sends => Volatile.Read(ref _sends);
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Interlocked.Increment(ref _sends);
 
-                _gate.Wait(TimeSpan.FromSeconds(10));
+                await _gate.WaitAsync();
 
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+                return new HttpResponseMessage(HttpStatusCode.OK);
             }
         }
 
@@ -1016,10 +1080,10 @@ namespace GrowthBook.Tests.CustomTests
         /// </summary>
         private sealed class RecordingGatedHandler : HttpMessageHandler
         {
-            private readonly ManualResetEventSlim _gate;
+            private readonly AsyncGate _gate;
             private readonly List<string> _features = new List<string>();
 
-            public RecordingGatedHandler(ManualResetEventSlim gate) => _gate = gate;
+            public RecordingGatedHandler(AsyncGate gate) => _gate = gate;
 
             public bool Sent(string feature)
             {
@@ -1030,7 +1094,7 @@ namespace GrowthBook.Tests.CustomTests
             {
                 var events = JArray.Parse(await request.Content.ReadAsStringAsync());
 
-                _gate.Wait(TimeSpan.FromSeconds(10));
+                await _gate.WaitAsync();
 
                 lock (_features) _features.AddRange(events.Select(e => e["properties_json"]?["feature"]?.Value<string>()));
 
@@ -1043,11 +1107,11 @@ namespace GrowthBook.Tests.CustomTests
         /// </summary>
         private sealed class GatedFailsFirstHandler : HttpMessageHandler
         {
-            private readonly ManualResetEventSlim _gate;
+            private readonly AsyncGate _gate;
             private readonly List<string> _features = new List<string>();
             private int _attempts;
 
-            public GatedFailsFirstHandler(ManualResetEventSlim gate) => _gate = gate;
+            public GatedFailsFirstHandler(AsyncGate gate) => _gate = gate;
 
             public int Attempts => Volatile.Read(ref _attempts);
 
@@ -1062,7 +1126,7 @@ namespace GrowthBook.Tests.CustomTests
 
                 if (Interlocked.Increment(ref _attempts) == 1)
                 {
-                    _gate.Wait(TimeSpan.FromSeconds(10));
+                    await _gate.WaitAsync();
 
                     return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                 }

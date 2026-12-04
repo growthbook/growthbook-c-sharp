@@ -11,8 +11,8 @@ namespace GrowthBook.Plugin
     internal interface IMultiUserAwarePlugin
     {
         /// <summary>
-        /// Called before <see cref="IGrowthBookPlugin.Init"/> by every instance built from a cloned context,
-        /// as <see cref="GrowthBookFactory"/> does once per user.
+        /// Called by every instance built from a cloned context, as <see cref="GrowthBookFactory"/> does once
+        /// per user.
         /// </summary>
         void MarkShared();
     }

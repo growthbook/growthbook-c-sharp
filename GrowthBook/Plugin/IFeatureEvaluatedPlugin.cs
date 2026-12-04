@@ -17,7 +17,9 @@ namespace GrowthBook.Plugin
         /// <param name="featureKey">The key that was evaluated.</param>
         /// <param name="result">The result the caller received.</param>
         /// <param name="attributes">
-        /// A copy of the attributes evaluation used. Mutating it does not affect the instance.
+        /// A copy of the user's attributes the evaluation used. Mutating it does not affect the instance.
+        /// Remote group IDs set through <see cref="Context.RemoteGroupIds"/> or
+        /// <see cref="GrowthBook.SetRemoteGroupIds"/> are not among them.
         /// </param>
         void OnFeatureEvaluated(string featureKey, FeatureResult result, JObject attributes);
     }

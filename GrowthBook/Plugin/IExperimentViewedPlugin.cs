@@ -13,7 +13,9 @@ namespace GrowthBook.Plugin
         /// <param name="experiment">The experiment that was evaluated.</param>
         /// <param name="result">The assignment that was made.</param>
         /// <param name="attributes">
-        /// A copy of the attributes evaluation used. Mutating it does not affect the instance.
+        /// A copy of the user's attributes the evaluation used. Mutating it does not affect the instance.
+        /// Remote group IDs set through <see cref="Context.RemoteGroupIds"/> or
+        /// <see cref="GrowthBook.SetRemoteGroupIds"/> are not among them.
         /// </param>
         void OnExperimentViewed(Experiment experiment, ExperimentResult result, JObject attributes);
     }

@@ -256,7 +256,7 @@ Every plugin implements `IGrowthBookPlugin`, which is the lifetime only:
 ```csharp
 public interface IGrowthBookPlugin
 {
-    void Init();   // once, while the instance is being constructed
+    void Init();   // once, by the first instance constructed with it
     void Close();  // once, when the instance is disposed
 }
 ```
@@ -286,7 +286,8 @@ A plugin belongs to the context it was put on. The instance built from that cont
 plugins when it is disposed. An instance built from `Context.Clone()` does not, because
 `GrowthBookFactory` clones once per user and those instances share the same plugin objects - closing
 them when the first user is disposed would stop tracking for everyone else. The factory closes them
-instead, when it is disposed, so dispose it after the instances it created.
+instead, when it is disposed, so dispose it after the instances it created. A shared plugin gets
+`Init` once, from the first instance that uses it, not once per user.
 
 ### Built-in tracking plugin
 
@@ -321,7 +322,7 @@ JavaScript SDK's tracking plugin sends:
 | `user_id`, `session_id`, `page_id` | **the `user_id`, `session_id` and `page_id` attributes**, or null |
 | `device_id` | **the `device_id` attribute, or else `anonymous_id`, or else `id`**, or null |
 | `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `page_title` | the `utmSource`, `utmMedium`, `utmCampaign`, `utmTerm`, `utmContent` and `pageTitle` attributes, when set |
-| `context_json` | **every other attribute you set on `Context.Attributes`** |
+| `context_json` | **every other attribute you set on `Context.Attributes`**. Remote group IDs given through `Context.RemoteGroupIds` or `SetRemoteGroupIds` are not sent |
 | `sdk_language`, `sdk_version`, `url` | the SDK's language and package version; `url` is empty |
 
 The attribute fields are the ones to think about. Whatever your application put in
