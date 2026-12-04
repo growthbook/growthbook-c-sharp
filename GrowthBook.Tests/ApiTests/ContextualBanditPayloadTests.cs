@@ -8,8 +8,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
+using GrowthBook.Evaluation;
+using GrowthBook.MultiUser;
+using GrowthBook.MultiUser.Configuration;
 using GrowthBook.Services;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
@@ -32,6 +36,71 @@ public class ContextualBanditPayloadTests
         ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7,
             ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 1, 0 ] } ] } }
     }";
+
+    private const string PayloadWithARemoteGroupLeaf = @"{
+        ""features"": { ""bandit-feature"": { ""defaultValue"": ""default"", ""rules"": [ {
+            ""key"": ""bandit-exp"", ""seed"": ""bandit-exp"", ""hashAttribute"": ""id"", ""hashVersion"": 2,
+            ""coverage"": 1, ""contextualVariations"": [ ""control"", ""treatment"" ],
+            ""weights"": [ 0.5, 0.5 ], ""meta"": [ { ""key"": ""0"" }, { ""key"": ""1"" } ],
+            ""contextualBanditRef"": ""cb-bandit"" } ] } },
+        ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7, ""contexts"": [
+            { ""leafId"": 1, ""condition"": { ""$savedGroup"": { ""id"": ""grp_vip"" } }, ""weights"": [ 0, 1 ] },
+            { ""leafId"": 2, ""condition"": {}, ""weights"": [ 1, 0 ] } ] } }
+    }";
+
+    private static readonly JObject RemoteVipGroup = JObject.Parse(@"{
+        ""grp_vip"": { ""type"": ""remote"", ""attributeKey"": ""account_id"" }
+    }");
+
+    [Fact]
+    public void ALeafConditionSeesTheInstancesRemoteGroupIds()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithARemoteGroupLeaf);
+
+        GrowthBook Create(IList<string> remoteGroupIds) => new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "1", account_id = "a1" }),
+            Features = payload.Features,
+            ContextualBandits = payload.ContextualBandits,
+            SavedGroups = RemoteVipGroup,
+            RemoteGroupIds = remoteGroupIds,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        using var member = Create(new List<string> { "grp_vip" });
+        using var other = Create(new List<string>());
+
+        var memberResult = member.EvalFeature("bandit-feature");
+        memberResult.ExperimentResult.LeafId.Should().Be(1);
+        memberResult.Value.ToString().Should().Be("treatment");
+        other.EvalFeature("bandit-feature").ExperimentResult.LeafId.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ALeafConditionSeesEachClientUsersRemoteGroupIds()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithARemoteGroupLeaf);
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+        repository.GetFeatures(Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
+            .Returns(Task.FromResult(payload.Features));
+
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "sdk-test",
+            FeatureRepository = repository,
+            ContextualBandits = payload.ContextualBandits,
+            SavedGroups = RemoteVipGroup,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+        await client.InitializeAsync();
+
+        var attributes = JObject.FromObject(new { id = "1", account_id = "a1" });
+
+        client.EvalFeature("bandit-feature", new UserContext { Attributes = attributes, RemoteGroupIds = new List<string> { "grp_vip" } })
+            .ExperimentResult.LeafId.Should().Be(1);
+        client.EvalFeature("bandit-feature", new UserContext { Attributes = attributes, RemoteGroupIds = new List<string>() })
+            .ExperimentResult.LeafId.Should().Be(2);
+    }
 
     [Fact]
     public async Task RefreshCacheFromApi_ShouldExposeTheContextualBanditsFromThePayload()
@@ -526,6 +595,27 @@ public class ContextualBanditPayloadTests
         var result = await ((IGrowthBookContextualBanditSource)repository).GetPayload();
 
         result.Features.Should().ContainKey("cache-flag", "the cache is what is being served, so it decides");
+        result.ContextualBandits.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AFeaturesOnlyCacheServesWhatAWaitedRefreshFetched()
+    {
+        var fetched = new Dictionary<string, Feature> { ["fetched-flag"] = new Feature { DefaultValue = true } };
+
+        var cache = Substitute.For<IGrowthBookFeatureCache>();
+        cache.IsCacheExpired.Returns(true);
+        cache.FeatureCount.Returns(0);
+        cache.GetFeatures(Arg.Any<CancellationToken?>()).Returns(new Dictionary<string, Feature>());
+
+        var worker = Substitute.For<IGrowthBookFeatureRefreshWorker>();
+        worker.RefreshCacheFromApi(Arg.Any<CancellationToken?>()).Returns(fetched);
+
+        var repository = new FeatureRepository(Substitute.For<ILogger<FeatureRepository>>(), cache, worker);
+
+        var result = await ((IGrowthBookContextualBanditSource)repository).GetPayload();
+
+        result.Features.Should().ContainKey("fetched-flag", "like GetFeatures, a call that waited for the refresh serves what it fetched");
         result.ContextualBandits.Should().BeNull();
     }
 

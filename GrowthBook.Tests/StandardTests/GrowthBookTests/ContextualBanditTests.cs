@@ -26,5 +26,11 @@ public class ContextualBanditTests : UnitTest
         var actualResult = gb.EvalFeature(testCase.FeatureName);
 
         actualResult.Should().BeEquivalentTo(testCase.ExpectedResult, "because every expected property value should have a matching actual property value");
+
+        var expected = testCase.ExpectedResult;
+        (actualResult.ExperimentResult?.LeafId).Should().Be(expected.ExperimentResult?.LeafId);
+        (actualResult.ExperimentResult?.BanditVersion).Should().Be(expected.ExperimentResult?.BanditVersion);
+        (actualResult.ExperimentResult?.VariationWeights).Should().BeEquivalentTo(expected.ExperimentResult?.VariationWeights, o => o.WithStrictOrdering());
+        (actualResult.Experiment?.ContextualBandit).Should().BeEquivalentTo(expected.Experiment?.ContextualBandit, o => o.WithStrictOrdering());
     }
 }
