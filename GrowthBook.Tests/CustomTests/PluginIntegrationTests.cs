@@ -2,6 +2,7 @@
 // purpose: it still ships and still has to work.
 #pragma warning disable CS0618
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -71,9 +72,7 @@ namespace GrowthBook.Tests.CustomTests
             gb.EvalFeature("flag-a");
             gb.EvalFeature("flag-b");
 
-            plugin.Features.Should().HaveCountGreaterOrEqualTo(2);
-            plugin.Features.Should().Contain(f => f.Key == "flag-a");
-            plugin.Features.Should().Contain(f => f.Key == "flag-b");
+            plugin.Features.Select(f => f.Key).Should().Equal("flag-a", "flag-b");
         }
 
         [Fact]
@@ -90,7 +89,6 @@ namespace GrowthBook.Tests.CustomTests
                 },
                 LoggerFactory = NullLoggerFactory.Instance,
                 Plugins = new List<IGrowthBookPlugin> { plugin },
-                TrackingCallback = (e, r) => { },
             });
 
             var experiment = new Experiment
@@ -100,9 +98,12 @@ namespace GrowthBook.Tests.CustomTests
             };
 
             var result = gb.Run(experiment);
+            gb.Run(experiment);
 
-            if (result.InExperiment)
-                plugin.Experiments.Should().HaveCount(1, "plugin should see experiment event exactly once");
+            result.InExperiment.Should().BeTrue();
+            plugin.Experiments.Should().ContainSingle("the same assignment is reported once");
+            plugin.Experiments[0].Experiment.Key.Should().Be("my-exp");
+            plugin.Experiments[0].Result.VariationId.Should().Be(result.VariationId);
         }
 
         [Fact]
@@ -125,8 +126,8 @@ namespace GrowthBook.Tests.CustomTests
 
             gb.EvalFeature("flag-a");
 
-            first.Features.Should().HaveCountGreaterOrEqualTo(1);
-            second.Features.Count.Should().Be(first.Features.Count, "both plugins should receive the same number of events");
+            first.Features.Select(f => f.Key).Should().Equal("flag-a");
+            second.Features.Select(f => f.Key).Should().Equal("flag-a");
         }
 
         [Fact]
@@ -498,6 +499,72 @@ namespace GrowthBook.Tests.CustomTests
             factory.Dispose();
 
             plugin.CloseCount.Should().Be(1, "the factory closes what it was given, and only once");
+        }
+
+        [Fact]
+        public void ASharedPluginIsInitialisedOnceForAllItsUsers()
+        {
+            var plugin = new RecordingPlugin();
+
+            var factory = new GrowthBookFactory(new Context
+            {
+                Features = new Dictionary<string, Feature>
+                {
+                    ["flag-a"] = new Feature { DefaultValue = JToken.FromObject(true) },
+                },
+                LoggerFactory = NullLoggerFactory.Instance,
+                Plugins = new List<IGrowthBookPlugin> { plugin },
+            });
+
+            using (factory.CreateForUser(new { id = "u1" })) { }
+            using (factory.CreateForUser(new { id = "u2" })) { }
+            using (factory.CreateForUser(new { id = "u3" })) { }
+
+            plugin.InitCount.Should().Be(1, "the users share one plugin, and it is closed once, by the factory");
+
+            factory.Dispose();
+
+            plugin.CloseCount.Should().Be(1);
+        }
+
+        [Fact]
+        public void APluginClosedByItsInstanceIsInitialisedAgainByTheNextOne()
+        {
+            var plugin = new RecordingPlugin();
+            var plugins = new List<IGrowthBookPlugin> { plugin };
+
+            using (BuildGrowthBook(plugins)) { }
+            using (BuildGrowthBook(plugins)) { }
+
+            plugin.InitCount.Should().Be(2);
+            plugin.CloseCount.Should().Be(2);
+        }
+
+        [Fact]
+        public async Task PluginsAreNotGivenTheRemoteGroupIds()
+        {
+            JObject featureAttributes = null;
+            var plugin = new CapturingAttributesPlugin(a => featureAttributes = a);
+
+            using var gb = new GrowthBookSdk.GrowthBook(new Context
+            {
+                Enabled = true,
+                Attributes = new JObject { ["id"] = "u1" },
+                Features = new Dictionary<string, Feature>
+                {
+                    ["flag-a"] = new Feature { DefaultValue = JToken.FromObject(true) },
+                },
+                RemoteGroupIds = new List<string> { "grp_vip" },
+                LoggerFactory = NullLoggerFactory.Instance,
+                Plugins = new List<IGrowthBookPlugin> { plugin },
+            });
+
+            gb.EvalFeature("flag-a");
+            featureAttributes.ContainsKey(RemoteSavedGroups.RemoteGroupIdsAttribute).Should().BeFalse();
+
+            await gb.SetRemoteGroupIds(new List<string> { "grp_other" });
+            gb.EvalFeature("flag-a");
+            featureAttributes.ContainsKey(RemoteSavedGroups.RemoteGroupIdsAttribute).Should().BeFalse();
         }
 
         /// <summary>

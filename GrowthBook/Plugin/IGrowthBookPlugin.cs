@@ -17,7 +17,9 @@ namespace GrowthBook.Plugin
     public interface IGrowthBookPlugin
     {
         /// <summary>
-        /// Called once while the instance is being constructed, before any evaluation can happen.
+        /// Called once, by the first instance constructed with this plugin, before that instance can evaluate.
+        /// Instances built from a cloned context share the plugin and do not call it again. Once the plugin
+        /// has been closed, the next instance constructed with it calls it again.
         /// </summary>
         /// <remarks>
         /// Anything thrown here is logged and swallowed: a broken plugin must not stop the SDK starting.
