@@ -8,12 +8,12 @@ namespace GrowthBook
     public enum StreamingState
     {
         /// <summary>
-        /// Streaming was not asked for.
+        /// Streaming is off.
         /// </summary>
         Disabled,
 
         /// <summary>
-        /// Asked for, but nothing has been loaded yet, so whether the API supports it is still unknown.
+        /// Streaming is on, but nothing has been loaded yet, so whether the API supports it is still unknown.
         /// </summary>
         Pending,
 
@@ -23,7 +23,7 @@ namespace GrowthBook
         Active,
 
         /// <summary>
-        /// Asked for, but not running. <see cref="StreamingStatus.Reason"/> says why.
+        /// Streaming is on, but not running. <see cref="StreamingStatus.Reason"/> says why.
         /// </summary>
         Unavailable,
 
@@ -59,7 +59,7 @@ namespace GrowthBook
         public StreamingState State { get; }
 
         /// <summary>
-        /// Why streaming is not running, or null when it is running, was never asked for, or is not reported.
+        /// Why streaming is not running, or null when it is running, is off, or is not reported.
         /// </summary>
         public string Reason { get; }
 
@@ -68,10 +68,10 @@ namespace GrowthBook
         /// </summary>
         public bool IsActive => State == StreamingState.Active;
 
-        /// <summary>Streaming was not asked for.</summary>
+        /// <summary>Streaming is off.</summary>
         public static StreamingStatus Disabled { get; } = new StreamingStatus(StreamingState.Disabled, null);
 
-        /// <summary>Asked for, but not yet known whether it will run.</summary>
+        /// <summary>Streaming is on, but it is not yet known whether it will run.</summary>
         public static StreamingStatus Pending { get; } = new StreamingStatus(StreamingState.Pending, null);
 
         /// <summary>Running.</summary>
@@ -80,7 +80,7 @@ namespace GrowthBook
         /// <summary>Not reported by the feature repository or refresh worker in use.</summary>
         public static StreamingStatus Unknown { get; } = new StreamingStatus(StreamingState.Unknown, null);
 
-        /// <summary>Asked for, but not running, for the given reason.</summary>
+        /// <summary>Streaming is on, but not running, for the given reason.</summary>
         public static StreamingStatus Unavailable(string reason) =>
             new StreamingStatus(StreamingState.Unavailable, reason ?? "unknown reason");
 
