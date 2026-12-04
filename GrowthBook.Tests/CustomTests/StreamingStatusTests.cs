@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
@@ -293,14 +294,100 @@ public class StreamingStatusTests : UnitTest
     }
 
     [Fact]
-    public async Task AnApiThatSupportsStreamingIsNotReportedAsUnavailable()
+    public async Task AStreamThatOpensIsReportedAsActive()
     {
-        using var worker = RealWorker(advertisesStreaming: true);
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, handler: handler);
 
         await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
 
-        worker.StreamingStatus.State.Should().NotBe(StreamingState.Unavailable,
-            "support was advertised, so nothing here is a misconfiguration to report");
+        worker.StreamingStatus.State.Should().Be(StreamingState.Active, "support was advertised and the stream is open");
+        worker.StreamingStatus.Reason.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AStreamThatDropsAfterWorkingIsReportedAsBeingRetried()
+    {
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, handler: handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+
+        handler.Streams[0].Fail();
+        await WaitForReason(worker, "being retried");
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable, "updates are not arriving while it reconnects");
+        worker.StreamingStatus.Reason.Should().Contain("being retried");
+    }
+
+    [Fact]
+    public async Task AReplacedClientDoesNotOverwriteTheStatusOfItsSuccessor()
+    {
+        var logger = new WarningLogger();
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+        await WaitForRead(handler.Streams[0]);
+
+        handler.AdvertisesStreaming = false;
+        await worker.RefreshCacheFromApi();
+
+        handler.AdvertisesStreaming = true;
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+
+        handler.Streams.Should().HaveCount(2, "the second refresh that advertises streaming starts a new client");
+        handler.Streams[0].Fail();
+        await WaitUntil(() => logger.Messages.Count(x => x.EndsWith("Disconnected")) >= 2);
+
+        logger.Messages.Count(x => x.EndsWith("Disconnected")).Should().Be(2, "the replaced client has to have finished reacting to its failure");
+        worker.StreamingStatus.State.Should().Be(StreamingState.Active,
+            "the replaced client's stream failing says nothing about the one now running");
+    }
+
+    [Fact]
+    public async Task AClientStoppedBecauseTheApiDroppedStreamingDoesNotChangeTheReason()
+    {
+        var logger = new WarningLogger();
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+        await WaitForRead(handler.Streams[0]);
+
+        handler.AdvertisesStreaming = false;
+        await worker.RefreshCacheFromApi();
+
+        handler.Streams[0].Fail();
+        await WaitUntil(() => logger.Messages.Count(x => x.EndsWith("Disconnected")) >= 2);
+
+        logger.Messages.Count(x => x.EndsWith("Disconnected")).Should().Be(2, "the stopped client has to have finished reacting to its failure");
+        worker.StreamingStatus.Reason.Should().Contain("did not report support",
+            "the read of a client stopped for that reason can still fail afterwards, and that says nothing new");
+    }
+
+    [Fact]
+    public async Task AConnectionErrorAfterTheWorkerStopsIsNotWarnedAbout()
+    {
+        var logger = new WarningLogger();
+        using var handler = new LateFailureHandler();
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        (await Task.WhenAny(handler.StreamRequested, Task.Delay(TimeSpan.FromSeconds(10)))).Should().BeSameAs(handler.StreamRequested);
+
+        worker.Cancel();
+        handler.Release();
+        await WaitUntil(() => logger.Messages.Count(x => x.EndsWith("Disconnected")) >= 2);
+
+        logger.Messages.Count(x => x.EndsWith("Disconnected")).Should().Be(2, "the client has to have finished reacting to the late error");
+        logger.Warnings.Should().BeEmpty("the application stopped streaming itself, so an error that lands afterwards is not news");
+        worker.StreamingStatus.Reason.Should().Contain("stopped");
     }
 
     [Fact]
@@ -401,14 +488,8 @@ public class StreamingStatusTests : UnitTest
         logger.Causes.Should().ContainSingle().Which.Should().Contain("Forbidden");
     }
 
-    private static async Task WaitForReason(IStreamingStatusSource source, string reason)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (source.StreamingStatus.Reason?.Contains(reason) != true && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(20);
-        }
-    }
+    private static Task WaitForReason(IStreamingStatusSource source, string reason) =>
+        WaitUntil(() => source.StreamingStatus.Reason?.Contains(reason) == true);
 
     private sealed class WorkerLoggerProvider : ILoggerProvider
     {
@@ -505,6 +586,18 @@ public class StreamingStatusTests : UnitTest
     {
         private readonly List<string> _warnings = new List<string>();
         private readonly List<string> _causes = new List<string>();
+        private readonly List<string> _messages = new List<string>();
+
+        public IReadOnlyList<string> Messages
+        {
+            get
+            {
+                lock (_warnings)
+                {
+                    return _messages.ToArray();
+                }
+            }
+        }
 
         public IReadOnlyList<string> Causes
         {
@@ -534,15 +627,15 @@ public class StreamingStatusTests : UnitTest
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
         {
-            if (logLevel != LogLevel.Warning)
-            {
-                return;
-            }
-
             lock (_warnings)
             {
-                _warnings.Add(formatter(state, exception));
-                _causes.Add(exception?.Message);
+                _messages.Add(formatter(state, exception));
+
+                if (logLevel == LogLevel.Warning)
+                {
+                    _warnings.Add(formatter(state, exception));
+                    _causes.Add(exception?.Message);
+                }
             }
         }
     }
@@ -566,38 +659,239 @@ public class StreamingStatusTests : UnitTest
     [Fact]
     public async Task AnUnsupportedApiKeepsItsReasonAfterTheClientIsDisconnected()
     {
-        // EnsureCorrectRefreshModeIsActive calls Disconnect() in the very branch that has just recorded
-        // why streaming is unavailable. Mapping SSEConnectionStatus.Disconnected onto a status would
-        // therefore overwrite the specific reason with a vaguer one on the next line.
-        using var worker = RealWorker(advertisesStreaming: false);
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, handler: handler);
 
         await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+
+        handler.AdvertisesStreaming = false;
         await worker.RefreshCacheFromApi();
 
         worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
         worker.StreamingStatus.Reason.Should().Contain("did not report support",
-            "a second refresh goes through the disconnect path again and must not blur why streaming is off");
+            "the open client is disconnected right after the reason is recorded, and that must not blur it");
     }
 
     [Fact]
-    public void ADisconnectedConnectionIsUnavailableRatherThanDisabled()
+    public async Task StoppingAConnectedWorkerIsUnavailableRatherThanDisabled()
     {
-        // Disabled means streaming was never asked for. Reporting it for a connection that merely
-        // closed would tell a caller who did ask for streaming that they did not.
-        var closed = StreamingStatus.Unavailable("the connection is closed");
+        using var handler = new HeldOpenHandler();
+        using var worker = RealWorker(advertisesStreaming: true, handler: handler);
 
-        closed.State.Should().NotBe(StreamingState.Disabled);
-        closed.State.Should().Be(StreamingState.Unavailable);
-        closed.Reason.Should().NotBeNull("a caller needs to be able to tell 'off' from 'asked for and broken'");
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+
+        worker.Cancel();
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable,
+            "Disabled would tell a caller who turned streaming on that it is off");
+        worker.StreamingStatus.Reason.Should().Contain("stopped");
     }
 
     [Fact]
-    public void AReconnectingConnectionIsReportedAsUnavailable()
+    public void AWorkerStoppedBeforeItsFirstRefreshIsReportedAsStopped()
     {
-        var retrying = StreamingStatus.Unavailable("the connection dropped and is being retried");
+        using var worker = RealWorker(advertisesStreaming: true);
 
-        retrying.IsActive.Should().BeFalse("updates are not arriving while it reconnects");
-        retrying.Reason.Should().Contain("being retried",
-            "which distinguishes it from a connection that gave up for good");
+        worker.Cancel();
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable,
+            "a stopped worker never loads anything, so Pending would never end");
+        worker.StreamingStatus.Reason.Should().Contain("stopped");
+    }
+
+    [Fact]
+    public async Task StoppingAfterTheApiRefusedStreamingReportsTheStop()
+    {
+        using var worker = RealWorker(advertisesStreaming: false);
+
+        await worker.RefreshCacheFromApi();
+        worker.StreamingStatus.Reason.Should().Contain("did not report support");
+
+        worker.Cancel();
+
+        worker.StreamingStatus.Reason.Should().Contain("stopped");
+    }
+
+    [Fact]
+    public async Task ARefreshAfterTheWorkerStopsLeavesItStopped()
+    {
+        var logger = new WarningLogger();
+        using var worker = RealWorker(advertisesStreaming: false, logger);
+
+        worker.Cancel();
+        await worker.RefreshCacheFromApi(CancellationToken.None);
+
+        worker.StreamingStatus.Reason.Should().Contain("stopped",
+            "a caller's own refresh can still finish after the stop, and must not report streaming as merely unsupported");
+        logger.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void StoppingAWorkerThatNeverStreamsLeavesItDisabled()
+    {
+        using var worker = WorkerWith(preferServerSentEvents: false);
+
+        worker.Cancel();
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Disabled);
+    }
+
+    private static async Task WaitForRead(HeldStream stream) =>
+        (await Task.WhenAny(stream.ReadStarted, Task.Delay(TimeSpan.FromSeconds(10)))).Should().BeSameAs(stream.ReadStarted, "the client starts reading its stream");
+
+    private static Task WaitForState(IStreamingStatusSource source, StreamingState state) =>
+        WaitUntil(() => source.StreamingStatus.State == state);
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+    }
+
+    private static HttpResponseMessage FeaturesResponse(bool advertisesStreaming)
+    {
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"features\":{\"flag\":{\"defaultValue\":true}}}")
+        };
+
+        if (advertisesStreaming)
+        {
+            response.Headers.Add(HttpHeaders.ServerSentEvents.Key, HttpHeaders.ServerSentEvents.EnabledValue);
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// Opens every stream with a body that stays open until the test fails it or disposes the handler.
+    /// </summary>
+    private sealed class HeldOpenHandler : HttpMessageHandler
+    {
+        private readonly List<HeldStream> _streams = new List<HeldStream>();
+        private volatile bool _advertisesStreaming = true;
+
+        public bool AdvertisesStreaming
+        {
+            get => _advertisesStreaming;
+            set => _advertisesStreaming = value;
+        }
+
+        public IReadOnlyList<HeldStream> Streams
+        {
+            get
+            {
+                lock (_streams)
+                {
+                    return _streams.ToArray();
+                }
+            }
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!request.RequestUri.AbsolutePath.Contains("/sub/"))
+            {
+                return Task.FromResult(FeaturesResponse(_advertisesStreaming));
+            }
+
+            var stream = new HeldStream();
+
+            lock (_streams)
+            {
+                _streams.Add(stream);
+            }
+
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StreamContent(stream) });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            foreach (var stream in Streams)
+            {
+                stream.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// A stream body whose reads wait until it is failed or disposed.
+    /// </summary>
+    private sealed class HeldStream : Stream
+    {
+        private readonly TaskCompletionSource<int> _end = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _readStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task ReadStarted => _readStarted.Task;
+
+        public void Fail() => _end.TrySetException(new IOException("the connection was reset"));
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => Wait();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => new ValueTask<int>(Wait());
+
+        public override int Read(byte[] buffer, int offset, int count) => Wait().GetAwaiter().GetResult();
+
+        private Task<int> Wait()
+        {
+            _readStarted.TrySetResult(true);
+
+            return _end.Task;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            _end.TrySetResult(0);
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Holds the stream request, ignoring cancellation, until released, then fails it with a connection error.
+    /// </summary>
+    private sealed class LateFailureHandler : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource<bool> _streamRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task StreamRequested => _streamRequested.Task;
+
+        public void Release() => _release.TrySetResult(true);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!request.RequestUri.AbsolutePath.Contains("/sub/"))
+            {
+                return FeaturesResponse(advertisesStreaming: true);
+            }
+
+            _streamRequested.TrySetResult(true);
+            await _release.Task;
+
+            throw new IOException("the connection was reset");
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Release();
+            base.Dispose(disposing);
+        }
     }
 }

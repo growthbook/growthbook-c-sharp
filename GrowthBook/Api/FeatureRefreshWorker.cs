@@ -36,6 +36,7 @@ namespace GrowthBook.Api
         private readonly string _serverSentEventsApiEndpoint;
         private volatile bool _isServerSentEventsEnabled;
         private readonly object _sseClientLock = new object();
+        private readonly object _statusLock = new object();
         private SSEClient _sseClient;
         private bool _isDisposed;
         private readonly Func<Func<Task>, Task> _startConnection = work => Task.Run(work);
@@ -68,6 +69,11 @@ namespace GrowthBook.Api
         public void Cancel()
         {
             _refreshWorkerCancellation.Cancel();
+
+            if (_config.PreferServerSentEvents)
+            {
+                ReportStopped();
+            }
 
             lock (_sseClientLock)
             {
@@ -211,7 +217,10 @@ namespace GrowthBook.Api
 
                 var token = _refreshWorkerCancellation.Token;
 
-                _sseClient = client;
+                lock (_statusLock)
+                {
+                    _sseClient = client;
+                }
 
                 var hasConnected = false;
                 Exception lastConnectionError = null;
@@ -239,31 +248,41 @@ namespace GrowthBook.Api
                 {
                     _logger.LogInformation("SSE connection status changed to: {Status}", status);
 
-                    switch (status)
+                    lock (_statusLock)
                     {
-                        case SSEConnectionStatus.Connected:
-                            hasConnected = true;
-                            Volatile.Write(ref _streamingStatus, StreamingStatus.Active);
-                            break;
+                        if (!ReferenceEquals(Volatile.Read(ref _sseClient), client)
+                            || token.IsCancellationRequested
+                            || (!_isServerSentEventsEnabled && status != SSEConnectionStatus.Disconnected))
+                        {
+                            return;
+                        }
 
-                        case SSEConnectionStatus.Disconnected:
-                            ReportDisconnected();
-                            break;
+                        switch (status)
+                        {
+                            case SSEConnectionStatus.Connected:
+                                hasConnected = true;
+                                Volatile.Write(ref _streamingStatus, StreamingStatus.Active);
+                                break;
 
-                        case SSEConnectionStatus.Reconnecting:
-                            if (hasConnected)
-                            {
-                                ReportStreamingUnavailable("the connection dropped and is being retried", warn: false);
-                            }
-                            else
-                            {
-                                ReportStreamingUnavailable("the connection could not be opened", lastConnectionError);
-                            }
-                            break;
+                            case SSEConnectionStatus.Disconnected:
+                                ReportDisconnected();
+                                break;
 
-                        case SSEConnectionStatus.Failed:
-                            ReportStreamingUnavailable("the connection failed and will not be retried");
-                            break;
+                            case SSEConnectionStatus.Reconnecting:
+                                if (hasConnected)
+                                {
+                                    ReportStreamingUnavailable("the connection dropped and is being retried", warn: false);
+                                }
+                                else
+                                {
+                                    ReportStreamingUnavailable("the connection could not be opened", lastConnectionError);
+                                }
+                                break;
+
+                            case SSEConnectionStatus.Failed:
+                                ReportStreamingUnavailable("the connection failed and will not be retried");
+                                break;
+                        }
                     }
                 };
 
@@ -304,7 +323,10 @@ namespace GrowthBook.Api
             {
                 _logger.LogError(ex, "Error initializing SSE client");
 
-                _sseClient = null;
+                lock (_statusLock)
+                {
+                    _sseClient = null;
+                }
 
                 ReportStreamingUnavailable("the client could not be created", ex);
             }
@@ -318,29 +340,38 @@ namespace GrowthBook.Api
         /// </summary>
         private void ReportDisconnected()
         {
-            if (_refreshWorkerCancellation.IsCancellationRequested)
-            {
-                Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable("the refresh worker was stopped"));
-
-                return;
-            }
-
             if (Volatile.Read(ref _streamingStatus).State == StreamingState.Unavailable)
             {
                 return;
             }
 
-            ReportStreamingUnavailable("the connection is closed");
+            ReportStreamingUnavailable("the connection is closed", warn: false);
+        }
+
+        private void ReportStopped()
+        {
+            lock (_statusLock)
+            {
+                Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable("the refresh worker was stopped"));
+            }
         }
 
         private void ReportStreamingUnavailable(string reason, Exception exception = null, bool warn = true)
         {
-            if (warn && _config.StreamingRequested && _reportedStreamingReasons.TryAdd(reason, true))
+            lock (_statusLock)
             {
-                _logger.LogWarning(exception, "Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
-            }
+                if (_refreshWorkerCancellation.IsCancellationRequested)
+                {
+                    return;
+                }
 
-            Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(exception is null ? reason : $"{reason} ({exception.Message})"));
+                if (warn && _config.StreamingRequested && _reportedStreamingReasons.TryAdd(reason, true))
+                {
+                    _logger.LogWarning(exception, "Streaming is enabled, but not active: {Reason}. Features will not be updated in the background.", reason);
+                }
+
+                Volatile.Write(ref _streamingStatus, StreamingStatus.Unavailable(exception is null ? reason : $"{reason} ({exception.Message})"));
+            }
         }
 
 
