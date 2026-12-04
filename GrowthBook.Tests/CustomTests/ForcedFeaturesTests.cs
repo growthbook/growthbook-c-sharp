@@ -138,15 +138,53 @@ public class ForcedFeaturesTests
     }
 
     [Fact]
-    public void ACloneOfTheContextHasItsOwnForcedValues()
+    public void ChangingTheContextsValuesAfterwardsDoesNotChangeTheOverride()
     {
-        var context = new Context { ForcedFeatureValues = new Dictionary<string, JToken> { ["banner"] = "forced" } };
+        var limits = JObject.Parse(@"{""max"": 5}");
+        var forced = new Dictionary<string, JToken> { ["limits"] = limits };
+
+        using var gb = Create(forced);
+
+        limits["max"] = 99;
+        forced["banner"] = "added-later";
+
+        gb.EvalFeature("limits").Value["max"].Value<int>().Should().Be(5);
+        gb.EvalFeature("banner").Source.Should().Be(FeatureResult.SourceId.Force);
+    }
+
+    [Fact]
+    public void ChangingWhatGetForcedFeaturesReturnedDoesNotChangeTheOverride()
+    {
+        using var gb = Create(new Dictionary<string, JToken> { ["limits"] = JObject.Parse(@"{""max"": 5}") });
+
+        var returned = gb.GetForcedFeatures();
+        returned["limits"]["max"] = 99;
+        returned["banner"] = "added-later";
+
+        gb.EvalFeature("limits").Value["max"].Value<int>().Should().Be(5);
+        gb.EvalFeature("banner").Source.Should().Be(FeatureResult.SourceId.Force);
+    }
+
+    [Fact]
+    public void ACloneOfTheContextHasItsOwnCopyOfTheForcedValues()
+    {
+        var context = new Context
+        {
+            ForcedFeatureValues = new Dictionary<string, JToken> { ["banner"] = "forced", ["limits"] = JObject.Parse(@"{""max"":5}") }
+        };
 
         var clone = context.Clone();
+        clone.ForcedFeatureValues.Should().HaveCount(2);
+        clone.ForcedFeatureValues["banner"].ToString().Should().Be("forced");
+        clone.ForcedFeatureValues["limits"]["max"].Value<int>().Should().Be(5);
+
         clone.ForcedFeatureValues["banner"] = "changed";
         clone.ForcedFeatureValues["extra"] = true;
+        clone.ForcedFeatureValues["limits"]["max"] = 9;
 
-        context.ForcedFeatureValues.Should().ContainSingle().Which.Value.ToString().Should().Be("forced");
+        context.ForcedFeatureValues.Should().HaveCount(2);
+        context.ForcedFeatureValues["banner"].ToString().Should().Be("forced");
+        context.ForcedFeatureValues["limits"]["max"].Value<int>().Should().Be(5);
     }
 
     [Fact]
@@ -169,6 +207,7 @@ public class ForcedFeaturesTests
 
         gb.EvalFeature("banner").Value.ToString().Should().Be("from-rule");
         gb.GetForcedFeatures().Should().BeEmpty();
+        RemoteEvaluationRequest.FromContext(context).ForcedFeatures.Should().BeEmpty();
     }
 
     [Fact]
@@ -205,6 +244,35 @@ public class ForcedFeaturesTests
         client.SetGlobalForcedFeatures(null);
 
         client.EvalFeature("banner", plainUser).Source.Should().Be(FeatureResult.SourceId.Force);
+    }
+
+    [Fact]
+    public async Task ChangingWhatWasPassedToTheClientAfterwardsDoesNotChangeTheOverride()
+    {
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+        repository
+            .GetFeatures(Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IDictionary<string, Feature>>(Features()));
+
+        using var client = new GrowthBookClient(new Options
+        {
+            ClientKey = "sdk-test",
+            LoggerFactory = NullLoggerFactory.Instance,
+            FeatureRepository = repository
+        });
+
+        await client.InitializeAsync();
+
+        var limits = JObject.Parse(@"{""max"": 5}");
+        var forced = new Dictionary<string, JToken> { ["limits"] = limits };
+        client.SetGlobalForcedFeatures(forced);
+
+        limits["max"] = 99;
+        forced["banner"] = "added-later";
+
+        var user = new UserContext { Attributes = new JObject { ["id"] = "u1" } };
+        client.EvalFeature("limits", user).Value["max"].Value<int>().Should().Be(5);
+        client.EvalFeature("banner", user).Source.Should().Be(FeatureResult.SourceId.Force);
     }
 
     /// <summary>
