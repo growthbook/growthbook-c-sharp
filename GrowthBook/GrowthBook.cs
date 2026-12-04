@@ -24,7 +24,7 @@ namespace GrowthBook
     //  feature flagging and A/B testing platform.
     //  More info at https://www.growthbook.io
     /// </summary>
-    public class GrowthBook : IGrowthBook, IDisposable
+    public class GrowthBook : IGrowthBook, IGrowthBookApiInfoSource, IDisposable
     {
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
@@ -42,6 +42,7 @@ namespace GrowthBook
         private readonly ILoggerFactory _loggerFactory;
         private readonly bool _ownsLoggerFactory;
         private readonly Context _context;
+        private readonly ApiInfo _apiInfo;
 
         /// <summary>
         /// Whether there is anywhere to fetch features from at all.
@@ -65,6 +66,7 @@ namespace GrowthBook
             ValidateRemoteEvaluationConfiguration(context);
 
             _context = context;
+            _apiInfo = new ApiInfo(context.ApiHost, context.ClientKey);
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
             Enabled = context.Enabled;
             Attributes = context.Attributes;
@@ -89,7 +91,7 @@ namespace GrowthBook
 
             var config = new GrowthBookConfigurationOptions
             {
-                ApiHost = context.ApiHost ?? "https://cdn.growthbook.io",
+                ApiHost = context.ApiHost,
                 CacheExpirationInSeconds = 60,
                 ClientKey = context.ClientKey,
                 DecryptionKey = context.DecryptionKey,
@@ -507,6 +509,12 @@ namespace GrowthBook
         {
             return _assigned;
         }
+
+        /// <inheritdoc />
+        public ApiInfo GetApiInfo() => _apiInfo;
+
+        /// <inheritdoc />
+        public string GetClientKey() => GetApiInfo().ClientKey;
 
         /// <inheritdoc />
         public FeatureResult EvalFeature(string featureId, bool alwaysLoadFeatures = false)
