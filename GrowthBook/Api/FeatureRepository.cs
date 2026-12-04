@@ -52,8 +52,11 @@ namespace GrowthBook.Api
                 return await payloadCache.GetPayload(cancellationToken).ConfigureAwait(false);
             }
 
-            // A cache written before bandits existed holds features alone. It cannot say which payload they came
-            // from, so there is nothing here that could honestly be paired with them.
+            if (refresh.Waited)
+            {
+                return new FeaturePayload(refresh.Features, null);
+            }
+
             return new FeaturePayload(await _cache.GetFeatures(cancellationToken).ConfigureAwait(false), null);
         }
 
