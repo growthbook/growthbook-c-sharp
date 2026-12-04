@@ -672,6 +672,14 @@ namespace GrowthBook
 
         private void TryAssignExperimentResult(Experiment experiment, ExperimentResult result)
         {
+            if (experiment.Key == null)
+            {
+                _logger?.LogDebug("Experiment has no key, so its result is not recorded for GetAllResults");
+                NotifySubscribers(experiment, result);
+
+                return;
+            }
+
             var assignment = new ExperimentAssignment { Experiment = experiment, Result = result };
             bool shouldFireCallbacks = false;
 
@@ -755,7 +763,7 @@ namespace GrowthBook
                 return;
             }
 
-            string key = result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+            string key = ExperimentEvaluationProvider.GetTrackingKey(experiment, result);
 
             // Use atomic operations to prevent race conditions in concurrent scenarios
             bool shouldTrack = false;

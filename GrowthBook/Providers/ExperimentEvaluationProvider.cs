@@ -54,7 +54,7 @@ namespace GrowthBook.Providers
 
             // 3. Use the override value from the query string if one is specified.
 
-            if (!context.User.Url.IsNullOrWhitespace())
+            if (experiment.Key != null && !context.User.Url.IsNullOrWhitespace())
             {
                 var overrideValue = ExperimentUtilities.GetQueryStringOverride(experiment.Key, context.User.Url, experiment.Variations.Count);
 
@@ -69,7 +69,9 @@ namespace GrowthBook.Providers
 
             var forcedVariations = context.GetForcedVariations();
 
-            if (forcedVariations.TryGetValue(experiment.Key, out var variation))
+            // Guarded because the dictionary refuses a null key, where the reference SDK's "key in
+            // forcedVariations" simply reports false and carries on.
+            if (experiment.Key != null && forcedVariations.TryGetValue(experiment.Key, out var variation))
             {
                 _logger.LogDebug("Found a forced variation value, creating experiment result from it");
                 return GetExperimentResult(experiment, context, variation, featureId: featureId);
@@ -191,7 +193,7 @@ namespace GrowthBook.Providers
 
             // 9. Attempt to assign this run to an experiment variation.
 
-            var hash = HashUtilities.Hash(experiment.Seed ?? experiment.Key, hashValue, experiment.HashVersion);
+            var hash = HashUtilities.Hash(experiment.Seed ?? ExperimentUtilities.KeyAsText(experiment.Key), hashValue, experiment.HashVersion);
 
             if (hash is null)
             {
@@ -356,7 +358,7 @@ namespace GrowthBook.Providers
         /// </summary>
         internal static string GetTrackingKey(Experiment experiment, ExperimentResult result)
         {
-            return result.HashAttribute + result.HashValue + experiment.Key + result.VariationId;
+            return result.HashAttribute + result.HashValue + ExperimentUtilities.KeyAsText(experiment.Key) + result.VariationId;
         }
 
         /// <summary>
