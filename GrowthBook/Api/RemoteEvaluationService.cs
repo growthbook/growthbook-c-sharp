@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using GrowthBook.Exceptions;
+using GrowthBook.Utilities;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -93,7 +94,7 @@ namespace GrowthBook.Api
 
                             if (response.IsSuccessStatusCode)
                             {
-                                var apiResponse = JsonConvert.DeserializeObject<RemoteEvaluationResponse>(responseContent);
+                                var apiResponse = JsonConvert.DeserializeObject<RemoteEvaluationResponse>(responseContent, JsonUtilities.PayloadSettings);
                                 var featuresResponse = apiResponse.Features;
 
                                 _logger.LogInformation("Remote evaluation successful, received {Count} features",
