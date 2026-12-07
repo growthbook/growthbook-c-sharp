@@ -970,6 +970,75 @@ namespace GrowthBook.Tests.CustomTests
         }
 
         /// <summary>
+        /// A tracker closed with the instance that owned it is initialised again by the next instance it is put on,
+        /// and sends that instance's events. It used to stay closed and drop all of them, and a check the previous
+        /// owner had already sent would still be taken for a repeat.
+        /// </summary>
+        [Fact]
+        public void ATrackerClosedByOneInstanceSendsForTheNext()
+        {
+            var handler = new CapturingHandler(expectedPosts: 2);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            global::GrowthBook.GrowthBook Create(string user) => new global::GrowthBook.GrowthBook(new Context
+            {
+                Attributes = new JObject { ["id"] = user },
+                Features = new Dictionary<string, Feature>
+                {
+                    ["flag"] = new Feature { DefaultValue = JToken.FromObject(true) },
+                },
+                LoggerFactory = NullLoggerFactory.Instance,
+                Plugins = new List<IGrowthBookPlugin> { plugin },
+            });
+
+            using (var first = Create("user-1"))
+            {
+                first.IsOn("flag");
+            }
+
+            using (var second = Create("user-2"))
+            {
+                second.IsOn("flag");
+            }
+
+            lock (handler.Posts)
+            {
+                handler.Posts.SelectMany(p => p).Select(e => e["device_id"]?.Value<string>())
+                    .Should().Equal("user-1", "user-2");
+            }
+        }
+
+        /// <summary>
+        /// A tracker that made its own client disposes it on close, so starting again needs a new one.
+        /// </summary>
+        [Fact]
+        public void ATrackerThatOwnsItsClientGetsANewOneWhenItStartsAgain()
+        {
+            var logger = new CapturingLogger();
+            var plugin = new GrowthBookTrackingPlugin(new TrackingPluginConfig
+            {
+                ClientKey = "k",
+                IngestorHost = "http://127.0.0.1:9",
+                BatchSize = 1,
+                RequestTimeout = TimeSpan.FromSeconds(5),
+                CloseTimeout = TimeSpan.FromSeconds(30),
+            }, logger);
+
+            plugin.Init();
+            plugin.Close();
+
+            plugin.Init();
+            plugin.OnFeatureEvaluated("flag", MakeFeatureResult(), null);
+            plugin.Close();
+
+            lock (logger.Messages)
+            {
+                logger.Messages.Should().Contain(m => m.StartsWith("Tracking flush failed"), "the send was attempted");
+                logger.Messages.Should().NotContain(m => m.Contains("disposed"), "the client disposed by the first close was not the one used");
+            }
+        }
+
+        /// <summary>
         /// Disposing on a UI thread must not wait on a send that needs that same thread to finish. The
         /// final batch goes out from the thread pool like every other, inside the close timeout.
         /// </summary>

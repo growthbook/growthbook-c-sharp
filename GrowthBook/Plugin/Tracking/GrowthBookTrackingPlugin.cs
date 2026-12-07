@@ -18,7 +18,8 @@ namespace GrowthBook.Plugin
     /// Events are flushed either when the batch reaches <see cref="TrackingPluginConfig.BatchSize"/>
     /// or when <see cref="TrackingPluginConfig.BatchTimeout"/> elapses, whichever comes first.
     /// All remaining events are flushed on <see cref="Close"/>, which also waits for the batches
-    /// already on their way.
+    /// already on their way. A closed plugin starts sending again when it is initialised again, as it is
+    /// by the next instance that takes it on.
     /// </para>
     /// <para>
     /// The plugin is disabled (no HTTP calls are made) when <see cref="TrackingPluginConfig.ClientKey"/>
@@ -28,7 +29,7 @@ namespace GrowthBook.Plugin
     public sealed class GrowthBookTrackingPlugin : IGrowthBookPlugin, IExperimentViewedPlugin, IFeatureEvaluatedPlugin, IMultiUserAwarePlugin
     {
         private readonly TrackingPluginConfig _config;
-        private readonly HttpClient _httpClient;
+        private HttpClient _httpClient;
         private readonly bool _ownsHttpClient;
         private readonly bool _disabled;
         private readonly ILogger _logger;
@@ -85,6 +86,26 @@ namespace GrowthBook.Plugin
             if (_disabled)
             {
                 _logger?.LogWarning("GrowthBookTrackingPlugin is disabled");
+
+                return;
+            }
+
+            lock (_lock)
+            {
+                if (!_closed)
+                {
+                    return;
+                }
+
+                if (_ownsHttpClient)
+                {
+                    _httpClient = new HttpClient();
+                }
+
+                _recentEvents.Clear();
+                _recentEventOrder.Clear();
+
+                _closed = false;
             }
         }
 
@@ -107,6 +128,7 @@ namespace GrowthBook.Plugin
         public void Close()
         {
             Task pending;
+            HttpClient client;
 
             lock (_lock)
             {
@@ -128,6 +150,7 @@ namespace GrowthBook.Plugin
                 }
 
                 pending = _flushChain;
+                client = _httpClient;
             }
 
             // Batches already taken out of the buffer are the ones most easily lost: the buffer looks
@@ -146,7 +169,7 @@ namespace GrowthBook.Plugin
 
             if (_ownsHttpClient)
             {
-                _httpClient.Dispose();
+                client.Dispose();
             }
         }
 
@@ -393,7 +416,7 @@ namespace GrowthBook.Plugin
                 request.Headers.TryAddWithoutValidation("User-Agent", SdkMetadata.UserAgent);
 
                 using (var timeout = new CancellationTokenSource(_config.ResolvedRequestTimeout()))
-                using (var response = await _httpClient.SendAsync(request, timeout.Token).ConfigureAwait(false))
+                using (var response = await Volatile.Read(ref _httpClient).SendAsync(request, timeout.Token).ConfigureAwait(false))
                 {
                     if (!response.IsSuccessStatusCode)
                     {
