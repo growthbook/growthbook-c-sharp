@@ -305,6 +305,101 @@ public class ForcedFeaturesTests
             Arg.Any<CancellationToken?>());
     }
 
+    [Fact]
+    public async Task ChangingTheForcedValuesEvaluatesRemotelyAgain()
+    {
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+        repository
+            .GetFeaturesWithContext(Arg.Any<Context>(), Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
+            .Returns(call => Task.FromResult(EvaluatedByTheServer(call.Arg<Context>())));
+
+        using var gb = new GrowthBook(new Context
+        {
+            RemoteEval = true,
+            ClientKey = "test-key",
+            ApiHost = "https://api.example.com",
+            Attributes = new JObject { ["id"] = "u1" },
+            FeatureRepository = repository,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        await gb.LoadFeaturesWithResult();
+        gb.GetFeatureValue("gated", "").Should().Be("closed");
+
+        await gb.SetForcedFeatures(new Dictionary<string, JToken> { ["banner"] = "forced" });
+        gb.GetFeatureValue("gated", "").Should().Be("open", "the server evaluated the prerequisite with the forced value");
+
+        await gb.SetForcedFeatures(null);
+        gb.GetFeatureValue("gated", "").Should().Be("closed");
+        gb.GetFeatureValue("banner", "").Should().Be("from-rule", "the server no longer forces it either");
+    }
+
+    [Fact]
+    public async Task SetForcedFeaturesFinishesOnceTheServerHasAnswered()
+    {
+        var answer = new TaskCompletionSource<IDictionary<string, Feature>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Context sent = null;
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+        repository
+            .GetFeaturesWithContext(Arg.Any<Context>(), Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
+            .Returns(call =>
+            {
+                sent = call.Arg<Context>();
+                return answer.Task;
+            });
+
+        using var gb = new GrowthBook(new Context
+        {
+            RemoteEval = true,
+            ClientKey = "test-key",
+            ApiHost = "https://api.example.com",
+            Attributes = new JObject { ["id"] = "u1" },
+            FeatureRepository = repository,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        var setting = gb.SetForcedFeatures(new Dictionary<string, JToken> { ["banner"] = "forced" });
+
+        setting.IsCompleted.Should().BeFalse("the server has not answered yet");
+
+        answer.SetResult(EvaluatedByTheServer(sent));
+        await setting;
+
+        gb.GetFeatureValue("gated", "").Should().Be("open");
+    }
+
+    [Fact]
+    public async Task WithoutRemoteEvaluationSetForcedFeaturesFetchesNothing()
+    {
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+
+        using var gb = new GrowthBook(new Context
+        {
+            Attributes = new JObject { ["id"] = "u1" },
+            Features = Features(),
+            FeatureRepository = repository,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        await gb.SetForcedFeatures(new Dictionary<string, JToken> { ["banner"] = "forced" });
+
+        repository.ReceivedCalls().Should().BeEmpty();
+        gb.EvalFeature("gated").Value.ToString().Should().Be("open");
+    }
+
+    private static IDictionary<string, Feature> EvaluatedByTheServer(Context context)
+    {
+        var bannerForced = context.ForcedFeatureValues != null
+            && context.ForcedFeatureValues.TryGetValue("banner", out var banner)
+            && banner?.ToString() == "forced";
+
+        return new Dictionary<string, Feature>
+        {
+            ["banner"] = new Feature { DefaultValue = bannerForced ? "forced" : "from-rule" },
+            ["gated"] = new Feature { DefaultValue = bannerForced ? "open" : "closed" }
+        };
+    }
+
     /// <summary>
     /// The endpoint takes pairs of key and value, as <c>Array.from(getForcedFeatures().entries())</c> in the
     /// JavaScript SDK. Every JSON type has to arrive as the second item of its pair, null included: forcing a
