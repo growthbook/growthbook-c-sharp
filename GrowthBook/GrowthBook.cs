@@ -206,11 +206,13 @@ namespace GrowthBook
         /// <summary>
         /// Replaces the values features are forced to (used for QA). A forced feature is not evaluated: it
         /// resolves to the given value with the <c>override</c> source, whether or not the payload defines it.
-        /// Passing null or an empty dictionary forces nothing.
+        /// Passing null or an empty dictionary forces nothing. With remote evaluation, the features are evaluated again.
         /// </summary>
-        public void SetForcedFeatures(IDictionary<string, JToken> forcedFeatures)
+        public Task SetForcedFeatures(IDictionary<string, JToken> forcedFeatures)
         {
             _forcedFeatures = CopyForcedFeatures(forcedFeatures);
+
+            return _context.RemoteEval ? TriggerRemoteEvaluationAsync(Attributes) : Task.CompletedTask;
         }
 
         /// <summary>
