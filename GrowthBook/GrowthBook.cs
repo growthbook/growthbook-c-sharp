@@ -52,6 +52,9 @@ namespace GrowthBook
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
         private volatile IDictionary<string, JToken> _forcedFeatures;
+        private readonly object _remoteEvaluationLock = new object();
+        private long _remoteEvaluationsStarted;
+        private long _installedRemoteEvaluation;
         private readonly List<Action<Experiment, ExperimentResult>> _subscribers
             = new List<Action<Experiment, ExperimentResult>>();
         private readonly List<Func<Experiment, ExperimentResult, Task>> _asyncSubscribers
@@ -648,11 +651,12 @@ namespace GrowthBook
             {
                 _logger.LogInformation("Loading features from the repository");
                 IDictionary<string, Feature> features;
+                long remoteEvaluation = 0;
 
                 // Use remote evaluation if enabled and configured
                 if (_context.RemoteEval && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context))
                 {
-                    var currentContext = CreateCurrentContext();
+                    var currentContext = CaptureRemoteEvaluation(out remoteEvaluation);
                     features = await _featureRepository.GetFeaturesWithContext(currentContext, options, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -667,8 +671,18 @@ namespace GrowthBook
                     return FeatureLoadResult.CreateFailure(errorMessage);
                 }
 
-                Features = features;
-                var featureCount = Features.Count;
+                if (remoteEvaluation == 0)
+                {
+                    Features = features;
+                }
+                else if (!TryInstallRemoteEvaluation(features, remoteEvaluation))
+                {
+                    _logger.LogInformation("Loading features has completed, but a newer remote evaluation was installed while it was in flight and was kept");
+
+                    return FeatureLoadResult.CreateSuccess(Features.Count);
+                }
+
+                var featureCount = features.Count;
 
                 _logger.LogInformation($"Loading features has completed, retrieved '{featureCount}' features");
 
@@ -864,18 +878,52 @@ namespace GrowthBook
             {
                 _logger?.LogDebug("Triggering remote evaluation due to attribute changes");
 
-                var currentContext = CreateCurrentContext();
+                var currentContext = CaptureRemoteEvaluation(out var sequence);
                 var features = await _featureRepository.GetFeaturesWithContext(currentContext).ConfigureAwait(false);
 
-                if (features != null)
+                if (features is null)
                 {
-                    Features = features;
+                    return;
+                }
+
+                if (TryInstallRemoteEvaluation(features, sequence))
+                {
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
+                }
+                else
+                {
+                    _logger?.LogDebug("Discarded a remote evaluation answered after a newer one was installed");
                 }
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "Failed to trigger remote evaluation, continuing with cached features");
+            }
+        }
+
+        private Context CaptureRemoteEvaluation(out long sequence)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                sequence = ++_remoteEvaluationsStarted;
+
+                return CreateCurrentContext();
+            }
+        }
+
+        private bool TryInstallRemoteEvaluation(IDictionary<string, Feature> features, long sequence)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                if (sequence <= _installedRemoteEvaluation)
+                {
+                    return false;
+                }
+
+                _installedRemoteEvaluation = sequence;
+                Features = features;
+
+                return true;
             }
         }
 
