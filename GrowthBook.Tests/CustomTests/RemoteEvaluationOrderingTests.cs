@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -40,6 +42,9 @@ public class RemoteEvaluationOrderingTests
                     var answer = new TaskCompletionSource<IDictionary<string, Feature>>(TaskCreationOptions.RunContinuationsAsynchronously);
                     lock (_calls) _calls.Add((call.Arg<Context>(), answer));
 
+                    var token = call.Arg<CancellationToken?>() ?? CancellationToken.None;
+                    token.Register(() => answer.TrySetCanceled());
+
                     var onRequest = OnNextRequest;
                     OnNextRequest = null;
                     onRequest?.Invoke();
@@ -65,13 +70,20 @@ public class RemoteEvaluationOrderingTests
             answer.SetResult(new Dictionary<string, Feature> { ["flag"] = new Feature { DefaultValue = value } });
         }
 
-        public void AnswerForItsUser(int index) => Answer(index, "for-" + Request(index).Attributes["id"].Value<string>());
-
-        public void Fail(int index)
+        public void AnswerWithNoFeatures(int index)
         {
             TaskCompletionSource<IDictionary<string, Feature>> answer;
             lock (_calls) answer = _calls[index].Answer;
-            answer.SetException(new FeatureLoadException("remote evaluation failed", 503));
+            answer.SetResult(null);
+        }
+
+        public void AnswerForItsUser(int index) => Answer(index, "for-" + Request(index).Attributes["id"].Value<string>());
+
+        public void Fail(int index, string message = "remote evaluation failed")
+        {
+            TaskCompletionSource<IDictionary<string, Feature>> answer;
+            lock (_calls) answer = _calls[index].Answer;
+            answer.SetException(new FeatureLoadException(message, 503));
         }
 
         public void WaitFor(int count) =>
@@ -100,6 +112,18 @@ public class RemoteEvaluationOrderingTests
         using var gb = Create(controlled, "user-1");
 
         gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+
+        controlled.WaitFor(1);
+        controlled.Request(0).Attributes["id"].Value<string>().Should().Be("user-2");
+    }
+
+    [Fact]
+    public void UpdatingTheAttributesFromAnObjectEvaluatesForTheNewOnes()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        gb.UpdateAttributes(new { id = "user-2" });
 
         controlled.WaitFor(1);
         controlled.Request(0).Attributes["id"].Value<string>().Should().Be("user-2");
@@ -193,6 +217,7 @@ public class RemoteEvaluationOrderingTests
         var result = await load.WaitAsync(TimeSpan.FromSeconds(5));
 
         result.Success.Should().BeFalse("the caller gave up before the newer evaluation answered");
+        result.Exception.Should().BeAssignableTo<OperationCanceledException>();
     }
 
     /// <summary>
@@ -335,5 +360,336 @@ public class RemoteEvaluationOrderingTests
 
         (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
         Flag(gb).Should().Be("for-user-1");
+    }
+
+    /// <summary>
+    /// Every load used to overtake the ones before it, even for the same attributes, so under steady use no answer was
+    /// installed and the loads never returned.
+    /// </summary>
+    [Fact]
+    public async Task LoadsThatOverlapForTheSameAttributesInstallTheirAnswers()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var first = gb.LoadFeaturesWithResult();
+        var second = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(2);
+
+        controlled.Answer(0, "first");
+        (await first.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("first");
+
+        var third = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(3);
+
+        controlled.Answer(1, "second");
+        (await second.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("second");
+
+        controlled.Answer(2, "third");
+        (await third.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("third");
+    }
+
+    [Fact]
+    public async Task AnOlderAnswerForTheSameAttributesDoesNotReplaceANewerOne()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var first = gb.LoadFeaturesWithResult();
+        var second = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(2);
+
+        controlled.Answer(1, "second");
+        (await second.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+
+        controlled.Answer(0, "first");
+        (await first.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue("the features it asked for are loaded");
+        Flag(gb).Should().Be("second");
+    }
+
+    /// <summary>
+    /// A load waiting for its own answer was made to wait for the newest request instead, so another caller cancelling
+    /// that one failed it and its answer was dropped.
+    /// </summary>
+    [Fact]
+    public async Task ACallerCancellingDoesNotFailAnotherLoadForTheSameAttributes()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+        using var cancellation = new CancellationTokenSource();
+
+        var patient = gb.LoadFeaturesWithResult();
+        var impatient = gb.LoadFeaturesWithResult(cancellationToken: cancellation.Token);
+        controlled.WaitFor(2);
+
+        controlled.Answer(0, "for-user-1");
+        cancellation.Cancel();
+
+        (await patient.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        (await impatient.WaitAsync(TimeSpan.FromSeconds(5))).Exception.Should().BeAssignableTo<OperationCanceledException>();
+        Flag(gb).Should().Be("for-user-1");
+    }
+
+    /// <summary>
+    /// An overtaken load waited for whichever request was made last, so a request from another caller who then cancelled
+    /// failed it.
+    /// </summary>
+    [Fact]
+    public async Task AnOvertakenLoadIsNotFailedByAnotherCallerCancelling()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+        using var cancellation = new CancellationTokenSource();
+
+        var overtaken = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+
+        var impatient = gb.LoadFeaturesWithResult(cancellationToken: cancellation.Token);
+        controlled.WaitFor(3);
+
+        controlled.Answer(0, "for-user-1");
+        cancellation.Cancel();
+        (await impatient.WaitAsync(TimeSpan.FromSeconds(5))).Exception.Should().BeAssignableTo<OperationCanceledException>();
+        overtaken.IsCompleted.Should().BeFalse("the update's own evaluation has not answered yet");
+
+        controlled.Answer(1, "for-user-2");
+
+        (await overtaken.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("for-user-2");
+    }
+
+    /// <summary>
+    /// Setting the remote group IDs evaluates again like an attribute change, and an answer asked for before them is not
+    /// installed.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerAskedForBeforeTheRemoteGroupIdsChangedIsNotInstalled()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        var setting = gb.SetRemoteGroupIds(new[] { "grp_vip" });
+        controlled.WaitFor(2);
+        controlled.Request(1).RemoteGroupIds.Should().Equal("grp_vip");
+
+        controlled.Answer(0, "before-groups");
+        await Task.Delay(200);
+        load.IsCompleted.Should().BeFalse("its answer was asked for before the groups were set");
+        Flag(gb).Should().Be("none");
+
+        controlled.Answer(1, "for-vip");
+
+        await setting.WaitAsync(TimeSpan.FromSeconds(5));
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("for-vip");
+    }
+
+    /// <summary>
+    /// The request used to be made under the lock attribute changes take, so a repository slow to return its task held
+    /// up every update on the instance.
+    /// </summary>
+    [Theory]
+    [InlineData("load")]
+    [InlineData("attribute change")]
+    [InlineData("remote group IDs")]
+    public void AnUpdateIsNotHeldUpWhileARequestIsBeingMade(string slowRequest)
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+        using var requestStarted = new ManualResetEventSlim();
+        using var releaseRequest = new ManualResetEventSlim();
+
+        controlled.OnNextRequest = () =>
+        {
+            requestStarted.Set();
+            releaseRequest.Wait(TimeSpan.FromSeconds(10));
+        };
+
+        var starting = Task.Run(() =>
+        {
+            switch (slowRequest)
+            {
+                case "load":
+                    _ = gb.LoadFeaturesWithResult();
+                    break;
+                case "attribute change":
+                    gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+                    break;
+                default:
+                    _ = gb.SetRemoteGroupIds(new[] { "grp_vip" });
+                    break;
+            }
+        });
+
+        try
+        {
+            requestStarted.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            var update = Task.Run(() => gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-3" }));
+
+            update.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("the slow request holds nothing the update needs");
+        }
+        finally
+        {
+            releaseRequest.Set();
+        }
+
+        starting.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The request was given the instance's own attributes, so a merge made while it was on its way changed what it
+    /// carried.
+    /// </summary>
+    [Fact]
+    public void ARequestKeepsTheAttributesItWasMadeFor()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        _ = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.MergeAttributes(new Dictionary<string, object> { ["plan"] = "pro" });
+
+        controlled.Request(0).Attributes.ContainsKey("plan").Should().BeFalse("the request was made before the merge");
+    }
+
+    /// <summary>
+    /// A load overtaken by one change and then another follows them to the newest, whether the first change's
+    /// evaluation answers or fails once the second change has been made.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOvertakenLoadFollowsChangesInARowToTheNewest(bool firstChangeFails)
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+        controlled.Answer(0, "for-user-1");
+        await Task.Delay(200);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-3" });
+        controlled.WaitFor(3);
+
+        if (firstChangeFails)
+        {
+            controlled.Fail(1);
+        }
+        else
+        {
+            controlled.Answer(1, "for-user-2");
+        }
+
+        await Task.Delay(200);
+        load.IsCompleted.Should().BeFalse("the evaluation for user-3 has not answered yet");
+        Flag(gb).Should().Be("none");
+
+        controlled.Answer(2, "for-user-3");
+
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        Flag(gb).Should().Be("for-user-3");
+    }
+
+    /// <summary>
+    /// An overtaken load reported how the change's own evaluation ended even when another load had already installed
+    /// features for the new attributes.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOvertakenLoadSucceedsWhenAnotherLoadAlreadyInstalledTheNewAttributes(bool changeFails)
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+
+        var another = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(3);
+
+        controlled.Answer(0, "for-user-1");
+        controlled.Answer(2, "for-user-2");
+        (await another.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+
+        if (changeFails)
+        {
+            controlled.Fail(1);
+        }
+        else
+        {
+            controlled.AnswerWithNoFeatures(1);
+        }
+
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue("features for user-2 are installed");
+        Flag(gb).Should().Be("for-user-2");
+    }
+
+    /// <summary>
+    /// An evaluation started by an attribute change that failed while no load was waiting for it left a faulted task
+    /// nobody observed, which the runtime reports through TaskScheduler.UnobservedTaskException.
+    /// </summary>
+    [Fact]
+    public void AFailedEvaluationNobodyWaitedForIsNotReportedAsUnobserved()
+    {
+        const string marker = "failed with nobody waiting";
+        var unobserved = 0;
+
+        void OnUnobserved(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(exception => exception.Message == marker))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+
+        try
+        {
+            FailAnEvaluationNobodyWaitsFor(marker);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            unobserved.Should().Be(0);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FailAnEvaluationNobodyWaitsFor(string message)
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var setting = gb.SetRemoteGroupIds(new[] { "grp_vip" });
+        controlled.WaitFor(1);
+        controlled.Fail(0, message);
+
+        setting.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
     }
 }
