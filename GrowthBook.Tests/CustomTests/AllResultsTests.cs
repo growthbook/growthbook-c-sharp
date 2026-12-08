@@ -277,13 +277,15 @@ public class AllResultsTests : UnitTest
     public void AnExperimentWithNoKeyDoesNotReuseTheStickyAssignmentOfAnEmptyKey()
     {
         var user = UserHashedIntoVariationZero(null);
+        var saved = new StickyAssignmentsDocument("id", user, new Dictionary<string, string> { ["__0"] = "1" });
         var service = new InMemoryStickyBucketService();
-        service.SaveAssignments(new StickyAssignmentsDocument("id", user, new Dictionary<string, string> { ["__0"] = "1" }));
+        service.SaveAssignments(saved);
 
         using var growthBook = new GrowthBook(new Context
         {
             Attributes = JObject.FromObject(new { id = user }),
-            StickyBucketService = service
+            StickyBucketService = service,
+            StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument> { [saved.FormattedAttribute] = saved }
         });
 
         var result = growthBook.Run(new Experiment
@@ -297,6 +299,32 @@ public class AllResultsTests : UnitTest
         result.StickyBucketUsed.Should().BeFalse();
         service.GetAssignments("id", user).Assignments.Should().Contain(new KeyValuePair<string, string>("undefined__0", "0"))
             .And.Contain(new KeyValuePair<string, string>("__0", "1"));
+    }
+
+    [Fact]
+    public void AnExperimentWithNoKeyReusesItsOwnStickyAssignment()
+    {
+        var user = UserHashedIntoVariationZero(null);
+        var saved = new StickyAssignmentsDocument("id", user, new Dictionary<string, string> { ["undefined__0"] = "1" });
+        var service = new InMemoryStickyBucketService();
+        service.SaveAssignments(saved);
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = user }),
+            StickyBucketService = service,
+            StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument> { [saved.FormattedAttribute] = saved }
+        });
+
+        var result = growthBook.Run(new Experiment
+        {
+            Variations = new JArray(0, 1),
+            Coverage = 1d,
+            Meta = new List<VariationMeta> { new VariationMeta { Key = "0" }, new VariationMeta { Key = "1" } }
+        });
+
+        result.VariationId.Should().Be(1, "the saved choice is kept under \"undefined__0\", as the JavaScript SDK keeps it");
+        result.StickyBucketUsed.Should().BeTrue();
     }
 
     [Fact]
