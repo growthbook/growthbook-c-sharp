@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -366,6 +367,104 @@ public class ForcedFeaturesTests
         await setting;
 
         gb.GetFeatureValue("gated", "").Should().Be("open");
+    }
+
+    [Fact]
+    public async Task AnOlderAnswerDoesNotRestoreAClearedOverride()
+    {
+        var answers = new List<(Context Sent, TaskCompletionSource<IDictionary<string, Feature>> Answer)>();
+        using var gb = EvaluatedRemotely(answers);
+
+        var setting = gb.SetForcedFeatures(new Dictionary<string, JToken> { ["banner"] = "forced" });
+        var clearing = gb.SetForcedFeatures(null);
+        answers.Should().HaveCount(2);
+
+        answers[1].Answer.SetResult(EvaluatedByTheServer(answers[1].Sent));
+        await clearing;
+        answers[0].Answer.SetResult(EvaluatedByTheServer(answers[0].Sent));
+        await setting;
+
+        gb.GetFeatureValue("gated", "").Should().Be("closed", "the answer for the override came after the one for clearing it");
+        gb.GetFeatureValue("banner", "").Should().Be("from-rule");
+    }
+
+    [Fact]
+    public async Task AnOlderLoadDoesNotRestoreAClearedOverride()
+    {
+        var answers = new List<(Context Sent, TaskCompletionSource<IDictionary<string, Feature>> Answer)>();
+        using var gb = EvaluatedRemotely(answers, new Dictionary<string, JToken> { ["banner"] = "forced" });
+
+        var loading = gb.LoadFeaturesWithResult();
+        var clearing = gb.SetForcedFeatures(null);
+        answers.Should().HaveCount(2);
+
+        answers[1].Answer.SetResult(EvaluatedByTheServer(answers[1].Sent));
+        await clearing;
+        answers[0].Answer.SetResult(EvaluatedByTheServer(answers[0].Sent));
+        var loaded = await loading;
+
+        loaded.Success.Should().BeTrue();
+        gb.GetFeatureValue("gated", "").Should().Be("closed", "the load was answered after the override was cleared");
+        gb.GetFeatureValue("banner", "").Should().Be("from-rule");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANewerEvaluationThatFailsDoesNotHoldBackAnOlderAnswer(bool cancelled)
+    {
+        var answers = new List<(Context Sent, TaskCompletionSource<IDictionary<string, Feature>> Answer)>();
+        using var gb = EvaluatedRemotely(answers, new Dictionary<string, JToken> { ["banner"] = "forced" });
+
+        var firstLoad = gb.LoadFeaturesWithResult();
+        answers[0].Answer.SetResult(EvaluatedByTheServer(answers[0].Sent));
+        await firstLoad;
+        gb.GetFeatureValue("gated", "").Should().Be("open");
+
+        var clearing = gb.SetForcedFeatures(null);
+        var secondLoad = gb.LoadFeaturesWithResult();
+        answers.Should().HaveCount(3);
+
+        if (cancelled)
+        {
+            answers[2].Answer.SetCanceled();
+        }
+        else
+        {
+            answers[2].Answer.SetException(new HttpRequestException("the server is unavailable"));
+        }
+
+        await secondLoad;
+        answers[1].Answer.SetResult(EvaluatedByTheServer(answers[1].Sent));
+        await clearing;
+
+        gb.GetFeatureValue("gated", "").Should().Be("closed", "nothing newer was installed");
+    }
+
+    private static GrowthBook EvaluatedRemotely(
+        List<(Context Sent, TaskCompletionSource<IDictionary<string, Feature>> Answer)> answers,
+        IDictionary<string, JToken> forced = null)
+    {
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+        repository
+            .GetFeaturesWithContext(Arg.Any<Context>(), Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
+            .Returns(call =>
+            {
+                var answer = new TaskCompletionSource<IDictionary<string, Feature>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                answers.Add((call.Arg<Context>(), answer));
+                return answer.Task;
+            });
+
+        return new GrowthBook(new Context
+        {
+            RemoteEval = true,
+            ClientKey = "test-key",
+            ApiHost = "https://api.example.com",
+            Attributes = new JObject { ["id"] = "u1" },
+            ForcedFeatureValues = forced,
+            FeatureRepository = repository,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
     }
 
     [Fact]
