@@ -3,6 +3,7 @@
 #pragma warning disable CS0618
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -107,18 +108,11 @@ public class PushRefreshedFeaturesTests
     /// and the difference is exactly the leak: a repository that lives for the process keeps every instance
     /// it ever pushed to alive.
     /// </summary>
-    private static int HandlerCount(object source)
-    {
-        var subscriptions = source.GetType()
-            .GetField("_refreshSubscriptions", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-            .GetValue(source);
+    private static int HandlerCount(object source) =>
+        ((System.Collections.ICollection)PrivateField(PrivateField(source, "_refreshSubscriptions"), "_handlers")).Count;
 
-        var handlers = subscriptions.GetType()
-            .GetField("_handlers", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-            .GetValue(subscriptions);
-
-        return ((System.Collections.ICollection)handlers).Count;
-    }
+    private static object PrivateField(object source, string name) =>
+        source.GetType().GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(source);
 
     [Fact]
     public async Task DisposingAnInstanceReleasesItFromTheRepository()
@@ -143,6 +137,37 @@ public class PushRefreshedFeaturesTests
 
         await refresh.Should().NotThrowAsync();
     }
+
+    /// <summary>
+    /// The repository held each instance through its refresh handler, so a repository that outlives its instances
+    /// kept alive every one nobody disposed, and went on copying every refresh into it.
+    /// </summary>
+    [Fact]
+    public async Task AnInstanceNobodyDisposedIsNotKeptAliveByTheRepository()
+    {
+        var repository = CreateRepository(out var cache);
+        var instance = CreateAndForget(repository);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        instance.IsAlive.Should().BeFalse("because nothing but the repository refers to the instance");
+        HandlerCount(repository).Should().Be(1, "because the handler stays registered, holding the instance only weakly, until the next refresh");
+
+        await cache.RefreshWith(FeatureSet(true));
+
+        HandlerCount(repository).Should().Be(0, "because the first refresh after the instance was collected removes its handler");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateAndForget(FeatureRepository repository) =>
+        new WeakReference(new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = FeatureSet(false),
+            FeatureRepository = repository
+        }));
 
     [Fact]
     public void DisposingOneOfSeveralInstancesLeavesTheOthersSubscribed()
@@ -290,6 +315,16 @@ public class PushRefreshedFeaturesTests
     [Fact]
     public void DisposingAnInstanceDetachesTheRepositoryItOwnsFromItsCache()
     {
+        var builtByTheInstance = new GrowthBook(new Context { ClientKey = "sdk-test", Features = FeatureSet(false) });
+        var ownRepository = PrivateField(builtByTheInstance, "_featureRepository");
+        var ownCache = PrivateField(ownRepository, "_cache");
+
+        HandlerCount(ownCache).Should().Be(1, "because the repository the instance built subscribed to its cache");
+
+        builtByTheInstance.Dispose();
+
+        HandlerCount(ownCache).Should().Be(0, "because a repository the instance built is disposed with it");
+
         var callerOwned = CreateRepository(out var callerOwnedCache);
 
         using (new GrowthBook(new Context { Features = FeatureSet(false), FeatureRepository = callerOwned }))

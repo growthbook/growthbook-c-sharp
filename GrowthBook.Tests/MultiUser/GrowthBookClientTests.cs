@@ -477,6 +477,25 @@ public class GrowthBookClientTests
         client.IsOn("flag", new UserContext()).Should().BeTrue("the refresh at version 1 is older than the one already installed");
     }
 
+    /// <summary>
+    /// Every subscriber is handed the same dictionary, and the client kept the one it was handed, so another
+    /// subscriber changing it changed what the client evaluated.
+    /// </summary>
+    [Fact]
+    public async Task ChangingARelayedRefreshAfterwardsDoesNotChangeTheClient()
+    {
+        var repository = new RelayingRepository(FlagSet(false));
+
+        using var client = new GrowthBookClient(new Options { LoggerFactory = NullLoggerFactory.Instance, FeatureRepository = repository });
+        await client.InitializeAsync();
+
+        var relayed = FlagSet(true);
+        repository.Push(1, relayed);
+        relayed["flag"] = new Feature { DefaultValue = JToken.FromObject(false) };
+
+        client.IsOn("flag", new UserContext()).Should().BeTrue("the client installed the refresh as it was relayed");
+    }
+
     [Fact]
     public void DisposingTheClientStopsTheRelay()
     {

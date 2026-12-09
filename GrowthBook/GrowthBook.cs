@@ -161,8 +161,33 @@ namespace GrowthBook
 
             if (_featureRepository is IFeatureRefreshSource refreshSource)
             {
-                _refreshSubscription = refreshSource.SubscribeToRefresh(OnFeaturesRefreshed);
+                _refreshSubscription = SubscribeToRefreshWeakly(refreshSource, this);
             }
+        }
+
+        /// <summary>
+        /// Subscribes an instance to refreshes through a weak reference, so a repository that outlives it does not
+        /// keep alive an instance nobody disposed. The handler removes itself at the first refresh after the
+        /// instance was collected.
+        /// </summary>
+        private static IDisposable SubscribeToRefreshWeakly(IFeatureRefreshSource source, GrowthBook instance)
+        {
+            var target = new WeakReference<GrowthBook>(instance);
+            IDisposable subscription = null;
+
+            subscription = source.SubscribeToRefresh(refresh =>
+            {
+                if (target.TryGetTarget(out var growthBook))
+                {
+                    growthBook.OnFeaturesRefreshed(refresh);
+                }
+                else
+                {
+                    subscription?.Dispose();
+                }
+            });
+
+            return subscription;
         }
 
         private bool CanRepositoryEvaluateRemotely()
