@@ -25,6 +25,44 @@ public class ContextualBanditParsingTests
     private const string Bandits = @"{ ""cb-bandit"": { ""banditVersion"": 7, ""contexts"": [
         { ""leafId"": 1, ""condition"": { ""signedUpAt"": { ""$gte"": """ + Timestamp + @""" } }, ""weights"": [ 1, 0 ] } ] } }";
 
+    private const string FittingBandit = @"{ ""banditVersion"": 7, ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 1, 0 ] } ] }";
+
+    /// <summary>
+    /// A definition that doesn't fit the model, such as the null JSON.stringify writes for a NaN weight, used to fail
+    /// the whole payload, and the features it came with were lost with it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"{ ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 0.5, null ] } ] }")]
+    [InlineData(@"{ ""contexts"": [ { ""leafId"": 1, ""condition"": [], ""weights"": [ 1, 0 ] } ] }")]
+    public void ADefinitionThatDoesNotFitCostsOnlyItsOwnBandit(string misfit)
+    {
+        var parsed = Parse(@"{ ""features"": " + Features + @", ""contextualBandits"": { ""cb-bandit"": " + FittingBandit + @", ""cb-misfit"": " + misfit + " } }");
+
+        parsed.Features.Should().ContainKey("bandit-feature");
+        parsed.ContextualBandits.Keys.Should().Equal("cb-bandit");
+    }
+
+    [Theory]
+    [InlineData(@"{ ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 0.5, null ] } ] }")]
+    [InlineData(@"{ ""contexts"": [ { ""leafId"": 1, ""condition"": [], ""weights"": [ 1, 0 ] } ] }")]
+    public void AnEncryptedDefinitionThatDoesNotFitCostsOnlyItsOwnBandit(string misfit)
+    {
+        var bandits = @"{ ""cb-bandit"": " + FittingBandit + @", ""cb-misfit"": " + misfit + " }";
+        var parsed = Parse(@"{ ""features"": " + Features + @", ""encryptedContextualBandits"": """ + Encrypt(bandits) + @""" }");
+
+        parsed.Features.Should().ContainKey("bandit-feature");
+        parsed.ContextualBandits.Keys.Should().Equal("cb-bandit");
+    }
+
+    [Fact]
+    public void BanditsThatAreNotKeyedByReferenceAreIgnored()
+    {
+        var parsed = Parse(@"{ ""features"": " + Features + @", ""contextualBandits"": [] }");
+
+        parsed.Features.Should().ContainKey("bandit-feature");
+        parsed.ContextualBandits.Should().BeNull();
+    }
+
     [Fact]
     public void APlainLeafConditionKeepsItsTimestampAsAString()
     {

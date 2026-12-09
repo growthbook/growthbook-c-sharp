@@ -23,7 +23,7 @@ namespace GrowthBook.Api.Extensions
             public int FeatureCount => Features?.Count ?? 0;
             public Dictionary<string, Feature> Features { get; set; }
             public string EncryptedFeatures { get; set; }
-            public Dictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
+            public JToken ContextualBandits { get; set; }
             public string EncryptedContextualBandits { get; set; }
         }
 
@@ -161,7 +161,7 @@ namespace GrowthBook.Api.Extensions
 
             return new ParsedPayload
             {
-                Features = ParseFeaturesFrom(json, logger, config),
+                Features = FeaturesFrom(featuresResponse, logger, config),
                 ContextualBandits = ParseContextualBanditsFrom(featuresResponse, logger, config)
             };
         }
@@ -175,14 +175,14 @@ namespace GrowthBook.Api.Extensions
         {
             if (featuresResponse.EncryptedContextualBandits.IsNullOrWhitespace())
             {
-                return featuresResponse.ContextualBandits;
+                return ContextualBanditUtilities.ReadDefinitions(featuresResponse.ContextualBandits, logger);
             }
 
             try
             {
                 var decrypted = featuresResponse.EncryptedContextualBandits.DecryptWith(config.DecryptionKey);
 
-                return JsonConvert.DeserializeObject<Dictionary<string, ContextualBanditDefinition>>(decrypted, JsonUtilities.PayloadSettings);
+                return ContextualBanditUtilities.ReadDefinitions(JsonConvert.DeserializeObject<JToken>(decrypted, JsonUtilities.PayloadSettings), logger);
             }
             catch (Exception ex)
             {
@@ -194,10 +194,11 @@ namespace GrowthBook.Api.Extensions
             }
         }
 
-        private static IDictionary<string, Feature> ParseFeaturesFrom(string json, ILogger logger, GrowthBookConfigurationOptions config)
-        {
-            var featuresResponse = JsonConvert.DeserializeObject<FeaturesResponse>(json, JsonUtilities.PayloadSettings);
+        private static IDictionary<string, Feature> ParseFeaturesFrom(string json, ILogger logger, GrowthBookConfigurationOptions config) =>
+            FeaturesFrom(JsonConvert.DeserializeObject<FeaturesResponse>(json, JsonUtilities.PayloadSettings), logger, config);
 
+        private static IDictionary<string, Feature> FeaturesFrom(FeaturesResponse featuresResponse, ILogger logger, GrowthBookConfigurationOptions config)
+        {
             if (featuresResponse.EncryptedFeatures.IsNullOrWhitespace())
             {
                 logger.LogInformation($"API response JSON contained no encrypted features, returning '{featuresResponse.FeatureCount}' unencrypted features");

@@ -243,7 +243,7 @@ namespace GrowthBook.Providers
             // Attributed here rather than by the caller, because the tracking callback fires below and would
             // otherwise be handed an exposure whose bandit fields are all null. This is the only path that
             // tracks, and reaching it means the user was really bucketed on the bandit's weights.
-            AttributeContextualBandit(experiment, result);
+            AttributeContextualBandit(experiment, featureId, result);
 
             // 13.5 Store the value for later if sticky bucketing is enabled.
 
@@ -315,18 +315,37 @@ namespace GrowthBook.Providers
         /// A variation restored from a sticky bucket was not chosen by the leaf selected now, and the leaf that did
         /// choose it is not stored anywhere. Naming the current one would report weights that could not have produced
         /// the saved variation - weights of [1, 0] beside a recorded treatment - so a reused assignment carries no
-        /// bandit details rather than borrowed ones.
+        /// bandit details rather than borrowed ones. The experiment of a feature rule is built for this one evaluation,
+        /// so its bandit is withdrawn as well, before tracking is handed it; an experiment passed to Run belongs to the
+        /// caller and is left as it is.
         /// </remarks>
-        private static void AttributeContextualBandit(Experiment experiment, ExperimentResult result)
+        private static void AttributeContextualBandit(Experiment experiment, string featureId, ExperimentResult result)
         {
-            if (experiment.ContextualBandit is null || !result.HashUsed || !result.InExperiment || result.StickyBucketUsed)
+            var bandit = experiment.ContextualBandit;
+
+            if (bandit is null)
             {
                 return;
             }
 
-            result.LeafId = experiment.ContextualBandit.LeafId;
-            result.VariationWeights = experiment.ContextualBandit.VariationWeights;
-            result.BanditVersion = experiment.ContextualBandit.BanditVersion;
+            if (result.StickyBucketUsed)
+            {
+                if (featureId != null)
+                {
+                    experiment.ContextualBandit = null;
+                }
+
+                return;
+            }
+
+            if (!result.HashUsed || !result.InExperiment)
+            {
+                return;
+            }
+
+            result.LeafId = bandit.LeafId;
+            result.VariationWeights = bandit.VariationWeights;
+            result.BanditVersion = bandit.BanditVersion;
         }
 
         /// <summary>

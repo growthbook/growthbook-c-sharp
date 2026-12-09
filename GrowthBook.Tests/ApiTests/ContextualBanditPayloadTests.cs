@@ -195,12 +195,20 @@ public class ContextualBanditPayloadTests
 
         var stickyBucketService = new InMemoryStickyBucketService();
         stickyBucketService.SaveAssignments(saved);
+        repository.TryMarkAsTracked(Arg.Any<string>()).Returns(true);
+        var trackedExposures = 0;
+        ContextualBandit trackedBandit = null;
 
         using var growthBook = new GrowthBook(new Context(new { id = "1" })
         {
             FeatureRepository = repository,
             StickyBucketService = stickyBucketService,
-            StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument> { [saved.FormattedAttribute] = saved }
+            StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument> { [saved.FormattedAttribute] = saved },
+            TrackingCallback = (experiment, _) =>
+            {
+                trackedExposures++;
+                trackedBandit = experiment.ContextualBandit;
+            }
         });
 
         await growthBook.LoadFeatures();
@@ -212,6 +220,72 @@ public class ContextualBanditPayloadTests
             "weights of [1, 0] could never have selected treatment, so naming them would misreport how this exposure came about");
         result.ExperimentResult.LeafId.Should().BeNull();
         result.ExperimentResult.BanditVersion.Should().BeNull();
+        result.Experiment.ContextualBandit.Should().BeNull("the experiment must not name the leaf its result leaves out");
+        trackedExposures.Should().Be(1);
+        trackedBandit.Should().BeNull("the tracking callback is handed the same exposure");
+    }
+
+    /// <summary>
+    /// An experiment passed to Run belongs to the caller, so a sticky bucket being used for one user must not take its
+    /// bandit away from the next.
+    /// </summary>
+    [Fact]
+    public void AnExperimentPassedToRunKeepsItsBanditWhenAStickyBucketIsUsed()
+    {
+        var saved = new StickyAssignmentsDocument("id", "1", new Dictionary<string, string> { ["bandit-exp__0"] = "1" });
+        var stickyBucketService = new InMemoryStickyBucketService();
+        stickyBucketService.SaveAssignments(saved);
+        var bandit = new ContextualBandit { LeafId = 1, VariationWeights = new List<double> { 1, 0 }, BanditVersion = 7 };
+
+        var experiment = new Experiment
+        {
+            Key = "bandit-exp",
+            Variations = new JArray("control", "treatment"),
+            HashAttribute = "id",
+            Meta = new List<VariationMeta> { new VariationMeta { Key = "0" }, new VariationMeta { Key = "1" } },
+            ContextualBandit = bandit
+        };
+
+        using var growthBook = new GrowthBook(new Context(new { id = "1" })
+        {
+            StickyBucketService = stickyBucketService,
+            StickyBucketAssignmentDocs = new Dictionary<string, StickyAssignmentsDocument> { [saved.FormattedAttribute] = saved },
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        growthBook.Run(experiment).StickyBucketUsed.Should().BeTrue();
+        experiment.ContextualBandit.Should().BeSameAs(bandit);
+    }
+
+    /// <summary>
+    /// A leaf that can't be evaluated abandons the whole selection instead of letting a later leaf win, so the user
+    /// falls back to the rule's own weights.
+    /// </summary>
+    [Fact]
+    public void ALeafThatCannotBeEvaluatedAbandonsTheWholeSelection()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(@"{
+            ""features"": { ""bandit-feature"": { ""defaultValue"": ""default"", ""rules"": [ {
+                ""key"": ""bandit-exp"", ""seed"": ""bandit-exp"", ""hashAttribute"": ""id"", ""hashVersion"": 2,
+                ""coverage"": 1, ""contextualVariations"": [ ""control"", ""treatment"" ],
+                ""weights"": [ 0.3, 0.7 ], ""meta"": [ { ""key"": ""0"" }, { ""key"": ""1"" } ],
+                ""contextualBanditRef"": ""cb-bandit"" } ] } },
+            ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7,
+                ""contexts"": [ null, { ""leafId"": 2, ""condition"": {}, ""weights"": [ 0, 1 ] } ] } }
+        }");
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "1" }),
+            Features = payload.Features,
+            ContextualBandits = payload.ContextualBandits,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        var result = growthBook.EvalFeature("bandit-feature").ExperimentResult;
+
+        result.LeafId.Should().Be(ContextualBandit.FallbackLeafId);
+        result.VariationWeights.Should().Equal(0.3d, 0.7d);
     }
 
     [Fact]

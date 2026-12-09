@@ -93,6 +93,27 @@ namespace GrowthBook.Tests.ApiTests
         }
 
         [Fact]
+        public async Task EvaluateAsync_ShouldKeepTheFeaturesWhenABanditDefinitionDoesNotFit()
+        {
+            const string responseJson = @"{
+                ""features"": { ""flag"": { ""defaultValue"": true } },
+                ""contextualBandits"": {
+                    ""cb-bandit"": { ""banditVersion"": 7, ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 1, 0 ] } ] },
+                    ""cb-misfit"": { ""contexts"": [ { ""leafId"": 1, ""condition"": {}, ""weights"": [ 0.5, null ] } ] } }
+            }";
+
+            var httpClientFactory = Substitute.For<IHttpClientFactory>();
+            httpClientFactory.CreateClient(Arg.Is(ConfiguredClients.DefaultApiClient)).Returns(CreateHttpClientWithResponse(HttpStatusCode.OK, responseJson));
+            var service = new RemoteEvaluationService(Substitute.For<ILogger<RemoteEvaluationService>>(), httpClientFactory);
+
+            var result = await service.EvaluateAsync("https://api.example.com", "clientKey", new RemoteEvaluationRequest());
+
+            result.IsSuccess.Should().BeTrue();
+            result.Features.Should().ContainKey("flag");
+            result.ContextualBandits.Keys.Should().Equal("cb-bandit");
+        }
+
+        [Fact]
         public void GetRemoteEvaluationUrl_ShouldGenerateCorrectUrl()
         {
             var logger = Substitute.For<ILogger<RemoteEvaluationService>>();
