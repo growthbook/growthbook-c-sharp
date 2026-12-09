@@ -53,7 +53,7 @@ namespace GrowthBook
         private long _installedRemoteEvaluation;
         private long _installedStateVersion;
         private long _remoteEvaluationStateVersion;
-        private Task<RemoteEvaluationOutcome> _stateChangeEvaluation = Task.FromResult(RemoteEvaluationOutcome.Installed);
+        private TaskCompletionSource<RemoteEvaluationOutcome> _stateChangeEvaluation;
         private IDictionary<string, int> _previousForcedVariations;
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
@@ -946,7 +946,7 @@ namespace GrowthBook
             public Context Request { get; }
 
             /// <summary>
-            /// Set for an evaluation a change of state started, and finished when it ends.
+            /// Set for an evaluation a change of state started, and finished when it ends or the next change starts.
             /// </summary>
             public TaskCompletionSource<RemoteEvaluationOutcome> Completion { get; }
         }
@@ -965,16 +965,19 @@ namespace GrowthBook
 
         /// <summary>
         /// Records that the state remote evaluations are asked for with has changed, and numbers the evaluation the change
-        /// calls for. Called under the lock the change is made under.
+        /// calls for. The previous change's evaluation is superseded from now on, so the loads waiting for it move on to
+        /// this one instead of waiting for a request whose answer can no longer be installed. Called under the lock the
+        /// change is made under.
         /// </summary>
         private RemoteEvaluation BeginStateChangeEvaluation()
         {
             _remoteEvaluationStateVersion++;
 
-            var completion = new TaskCompletionSource<RemoteEvaluationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _stateChangeEvaluation = completion.Task;
+            var replaced = _stateChangeEvaluation;
+            _stateChangeEvaluation = new TaskCompletionSource<RemoteEvaluationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            replaced?.TrySetResult(RemoteEvaluationOutcome.Superseded);
 
-            return NumberRemoteEvaluation(completion);
+            return NumberRemoteEvaluation(_stateChangeEvaluation);
         }
 
         /// <summary>
@@ -985,7 +988,8 @@ namespace GrowthBook
         /// An answer asked for before the attributes or remote group IDs changed is for state the instance no longer has,
         /// whichever arrives first, and is superseded; so is such a request that fails, unless its caller cancelled it.
         /// Requests for the same state do not supersede one another: an answer arriving after a later one's is left out,
-        /// and the features its caller asked for are loaded all the same.
+        /// and the features its caller asked for are loaded all the same. Installing an answer also ends the wait of the
+        /// loads the latest change overtook, whatever that change's own request still does.
         /// </remarks>
         private async Task<RemoteEvaluationOutcome> EvaluateRemotelyAsync(RemoteEvaluation evaluation, GrowthBookRetrievalOptions options, CancellationToken? cancellationToken)
         {
@@ -1018,6 +1022,7 @@ namespace GrowthBook
                     _installedRemoteEvaluation = evaluation.Number;
                     _installedStateVersion = evaluation.StateVersion;
                     Features = features;
+                    _stateChangeEvaluation?.TrySetResult(RemoteEvaluationOutcome.Installed);
                 }
 
                 return RemoteEvaluationOutcome.Installed;
@@ -1036,7 +1041,7 @@ namespace GrowthBook
 
             lock (_remoteEvaluationLock)
             {
-                evaluation = _stateChangeEvaluation;
+                evaluation = _stateChangeEvaluation?.Task ?? Task.FromResult(RemoteEvaluationOutcome.Installed);
             }
 
             var token = cancellationToken ?? CancellationToken.None;

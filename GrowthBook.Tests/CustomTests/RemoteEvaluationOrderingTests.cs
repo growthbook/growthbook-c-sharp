@@ -269,6 +269,25 @@ public class RemoteEvaluationOrderingTests
         Flag(gb).Should().Be("none", "the answer for user-1 was overtaken");
     }
 
+    [Fact]
+    public async Task ALoadWaitingForAChangeThatBringsNoFeaturesReportsIt()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+
+        controlled.Answer(0, "for-user-1");
+        controlled.AnswerWithNoFeatures(1);
+
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeFalse("the evaluation for user-2 brought no features");
+        Flag(gb).Should().Be("none");
+    }
+
     /// <summary>
     /// An overtaken request that fails says nothing about the current attributes. Its failure used to end the load
     /// instead of the load waiting for the newer evaluation.
@@ -607,8 +626,68 @@ public class RemoteEvaluationOrderingTests
     }
 
     /// <summary>
-    /// An overtaken load reported how the change's own evaluation ended even when another load had already installed
-    /// features for the new attributes.
+    /// A load waiting for one change's evaluation kept waiting for it after a newer change had been made and its features
+    /// installed, until the obsolete request ended.
+    /// </summary>
+    [Fact]
+    public async Task AWaitingLoadDoesNotWaitForTheRequestOfAChangeSinceReplaced()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+        controlled.Answer(0, "for-user-1");
+        await Task.Delay(200);
+        load.IsCompleted.Should().BeFalse("it waits for the evaluation for user-2");
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-3" });
+        controlled.WaitFor(3);
+        await Task.Delay(200);
+        load.IsCompleted.Should().BeFalse("the evaluation for user-3 has not answered yet");
+
+        controlled.Answer(2, "for-user-3");
+
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue("the request for user-2 is still unanswered, but its answer could never be installed");
+        Flag(gb).Should().Be("for-user-3");
+    }
+
+    /// <summary>
+    /// A load waiting for a change's evaluation kept waiting for its request after another load had installed features
+    /// for the new attributes, though that request's answer could no longer be installed.
+    /// </summary>
+    [Fact]
+    public async Task AWaitingLoadReturnsOnceAnotherLoadInstallsTheNewAttributes()
+    {
+        var controlled = new ControlledRepository();
+        using var gb = Create(controlled, "user-1");
+
+        var load = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(1);
+
+        gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
+        controlled.WaitFor(2);
+
+        var another = gb.LoadFeaturesWithResult();
+        controlled.WaitFor(3);
+
+        controlled.Answer(0, "for-user-1");
+        await Task.Delay(200);
+        load.IsCompleted.Should().BeFalse("it waits for features for user-2");
+
+        controlled.Answer(2, "for-user-2");
+
+        (await another.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+        (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue("the update's own request is still unanswered, but features for user-2 are installed");
+        Flag(gb).Should().Be("for-user-2");
+    }
+
+    /// <summary>
+    /// An overtaken load reported how the change's own evaluation ended even when another load had installed features
+    /// for the new attributes by the time it came to wait.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -627,10 +706,6 @@ public class RemoteEvaluationOrderingTests
         var another = gb.LoadFeaturesWithResult();
         controlled.WaitFor(3);
 
-        controlled.Answer(0, "for-user-1");
-        controlled.Answer(2, "for-user-2");
-        (await another.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
-
         if (changeFails)
         {
             controlled.Fail(1);
@@ -639,6 +714,12 @@ public class RemoteEvaluationOrderingTests
         {
             controlled.AnswerWithNoFeatures(1);
         }
+
+        await Task.Delay(200);
+        controlled.Answer(2, "for-user-2");
+        (await another.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue();
+
+        controlled.Answer(0, "for-user-1");
 
         (await load.WaitAsync(TimeSpan.FromSeconds(5))).Success.Should().BeTrue("features for user-2 are installed");
         Flag(gb).Should().Be("for-user-2");
