@@ -78,7 +78,8 @@ namespace GrowthBook
         /// </summary>
         /// <remarks>
         /// Null unless this was a real bandit exposure: the rule referenced a definition that exists and the user
-        /// was hash-bucketed into the experiment. Forced, QA-mode and filtered-out assignments report nothing.
+        /// was hash-bucketed into the experiment. Forced, QA-mode, filtered-out and sticky-bucket assignments report
+        /// nothing.
         /// </remarks>
         public int? LeafId { get; set; }
 

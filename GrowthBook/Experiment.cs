@@ -34,7 +34,8 @@ namespace GrowthBook
         /// </summary>
         /// <remarks>
         /// Null for every ordinary experiment, and also for a bandit rule whose assignment did not come from
-        /// hashing - a forced variation, QA mode, or being filtered out - so that it reports no bandit exposure.
+        /// hashing - a forced variation, QA mode, or being filtered out - or came from a sticky bucket, so that it
+        /// reports no bandit exposure.
         /// </remarks>
         public ContextualBandit ContextualBandit { get; set; }
 
