@@ -300,7 +300,7 @@ namespace GrowthBook.MultiUser
 
                 _installedRefreshVersion = refresh.Version;
 
-                PublishFeatures(refresh.Features, Interlocked.Increment(ref _refreshSequence));
+                PublishFeatures(new Dictionary<string, Feature>(refresh.Features), Interlocked.Increment(ref _refreshSequence));
             }
         }
 
