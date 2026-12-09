@@ -594,14 +594,14 @@ public class LifecycleCallbackTests : UnitTest
                 featuresSeen = growthBook.Features?.Count ?? -1;
             });
 
-            var ready = new ManualResetEventSlim(false);
+            using var ready = new ManualResetEventSlim(false);
 
             var racers = Enumerable.Range(0, 6)
                 .Select(_ => Task.Run(() => { ready.Wait(); growthBook.Destroy(); }))
                 .ToArray();
 
             ready.Set();
-            Task.WaitAll(racers, TimeSpan.FromSeconds(10));
+            Task.WaitAll(racers, TimeSpan.FromSeconds(10)).Should().BeTrue("every teardown should finish");
 
             featuresSeen.Should().Be(1,
                 "because only one teardown may run, and the callbacks it fires must still see the state they were promised");

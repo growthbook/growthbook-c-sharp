@@ -348,7 +348,7 @@ namespace GrowthBook
         }
 
         /// <inheritdoc />
-        public bool IsDestroyed => _disposedValue;
+        public bool IsDestroyed => Volatile.Read(ref _disposedValue);
 
         /// <inheritdoc />
         public IDisposable OnDestroy(Action callback)
