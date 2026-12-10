@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using GrowthBook.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -50,6 +51,38 @@ public class MergeAttributesTests
         gb.MergeAttributes(new { role = "admin" });
 
         callers.Should().NotContainKey("role");
+    }
+
+    /// <summary>
+    /// The fluent helpers wrote into the attributes in place, outside the lock merges publish under, so they changed
+    /// the caller's own object and the one an evaluation in flight was reading.
+    /// </summary>
+    [Fact]
+    public void WithAttributeDoesNotChangeTheAttributesTheCallerPassedIn()
+    {
+        var callers = new JObject { ["id"] = "u1" };
+        using var gb = Create(callers);
+        var held = gb.Attributes;
+
+        gb.WithAttribute("role", "admin");
+
+        callers.Should().NotContainKey("role");
+        held.Should().NotContainKey("role");
+        gb.Attributes["role"].Value<string>().Should().Be("admin");
+    }
+
+    [Fact]
+    public void WithoutAttributeDoesNotChangeTheAttributesTheCallerPassedIn()
+    {
+        var callers = new JObject { ["id"] = "u1", ["role"] = "admin" };
+        using var gb = Create(callers);
+        var held = gb.Attributes;
+
+        gb.WithoutAttribute("role");
+
+        callers.Should().ContainKey("role");
+        held.Should().ContainKey("role");
+        gb.Attributes.Should().NotContainKey("role");
     }
 
     [Fact]
