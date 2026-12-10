@@ -270,65 +270,6 @@ public class FeatureFetchBackoffReviewTests : UnitTest
     }
 
     /// <summary>
-    /// A scheduler that queues work and runs it only when the test says so, so a test can hold a
-    /// caller suspended partway through and decide what happens in the meantime.
-    /// </summary>
-    private sealed class ManualScheduler : TaskScheduler
-    {
-        private readonly List<Task> _queued = new List<Task>();
-
-        protected override void QueueTask(Task task)
-        {
-            lock (_queued)
-            {
-                _queued.Add(task);
-            }
-        }
-
-        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
-
-        protected override IEnumerable<Task> GetScheduledTasks()
-        {
-            lock (_queued)
-            {
-                return _queued.ToArray();
-            }
-        }
-
-        public int QueuedCount
-        {
-            get
-            {
-                lock (_queued)
-                {
-                    return _queued.Count;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Runs what is queued right now, not what those tasks go on to queue in turn.
-        /// </summary>
-        public int RunQueued()
-        {
-            Task[] batch;
-
-            lock (_queued)
-            {
-                batch = _queued.ToArray();
-                _queued.Clear();
-            }
-
-            foreach (var task in batch)
-            {
-                TryExecuteTask(task);
-            }
-
-            return batch.Length;
-        }
-    }
-
-    /// <summary>
     /// A worker whose answers are decided up front and handed back already completed, so a fetch
     /// never suspends and the only thing a test has to schedule is the caller.
     /// </summary>
@@ -364,12 +305,9 @@ public class FeatureFetchBackoffReviewTests : UnitTest
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The late outcome is a background caller's, recorded by a continuation that runs on the scheduler
-    /// current when it was registered - here one the test pumps by hand. That is what makes the ordering
-    /// a decision rather than a race: the fetch fails, its recording stays queued, and a second,
-    /// successful fetch is driven to completion in that gap. A blocking caller cannot be held like this:
-    /// it resumes from an await that does not come back to the caller's scheduler, so its recording runs
-    /// on the thread pool whenever that gets to it.
+    /// Neither the fetch nor the recording of its outcome runs on the caller's scheduler any more, so the late
+    /// recording can no longer be held on one the test pumps by hand. The fetches run for real; only the late
+    /// recording of the first one is made directly, after the second has succeeded.
     /// </para>
     /// <para>
     /// Two things keep this right, and this pins the outcome rather than either one of them: outcomes
@@ -385,30 +323,14 @@ public class FeatureFetchBackoffReviewTests : UnitTest
         var repository = CreateRepository(worker, new ManualClock(), out var cache);
         await cache.RefreshWith(FeatureSet());
 
-        var scheduler = new ManualScheduler();
+        (await repository.GetFeatures(Blocking)).Should().BeNull("the first fetch fails and opens the window");
 
-        var late = Task.Factory
-            .StartNew(() => repository.GetFeatures(Background), CancellationToken.None, TaskCreationOptions.None, scheduler)
-            .Unwrap();
-
-        // Run the call, then its fetch, which fails. Its recording is queued behind it and stays there.
-        while (worker.Attempts == 0 && scheduler.RunQueued() > 0)
-        {
-        }
-
-        worker.Attempts.Should().Be(1);
-        scheduler.QueuedCount.Should().Be(1, "the failed fetch's recording has to be held, which is the point of this test");
-
-        // In the gap: a forced refresh accounts for the failed fetch, makes its own, and succeeds.
         var forced = await repository.GetFeatures(new GrowthBookRetrievalOptions { ForceRefresh = true, WaitForCompletion = true });
+        forced.Should().NotBeNull("the second fetch succeeds and closes it");
 
-        forced.Should().NotBeNull();
-        worker.Attempts.Should().Be(2, "the failed fetch had finished, so this is a new request rather than a join");
-        scheduler.QueuedCount.Should().Be(1, "the failed fetch's recording must still be waiting");
-
-        // Only now is the failure recorded, after a later success has overtaken it.
-        scheduler.RunQueued();
-        await late;
+        typeof(FeatureRepository)
+            .GetMethod("RecordRefreshOutcome", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            .Invoke(repository, new object[] { 1L, false });
 
         await repository.GetFeatures(Background);
 

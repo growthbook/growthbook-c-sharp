@@ -20,6 +20,11 @@ namespace GrowthBook
         /// Whether the caller prefers to wait for the API call to fully complete prior to retrieving
         /// features from the cache or whether the cache should be immediately used in the interim.
         /// </summary>
+        /// <remarks>
+        /// After a failed fetch, further attempts are held off for a while. A waiting call that is not forced is
+        /// refused with a <see cref="Exceptions.FeatureLoadException"/> during that time instead of being handed the
+        /// cached features, since no request was made.
+        /// </remarks>
         public bool WaitForCompletion { get; set; }
     }
 }

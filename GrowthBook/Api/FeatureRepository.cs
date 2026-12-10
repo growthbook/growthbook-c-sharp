@@ -89,6 +89,11 @@ namespace GrowthBook.Api
                 // prevent would already be on its way by the time that outcome landed.
                 if (!TryStartOrJoinRefresh(mayBeSuppressed, out var attempt))
                 {
+                    if (options?.WaitForCompletion == true)
+                    {
+                        throw new Exceptions.FeatureLoadException("Features were not refreshed: the previous attempt failed and the backoff window has not elapsed");
+                    }
+
                     _logger.LogDebug("Skipping the refresh: the previous attempt failed and the backoff window has not elapsed");
 
                     return await _cache.GetFeatures(cancellationToken).ConfigureAwait(false);
@@ -138,7 +143,7 @@ namespace GrowthBook.Api
                     // Canceled, which is exactly what HttpClient raises when its Timeout elapses. Reading
                     // Result then throws inside the continuation, whose exception nothing observes.
                     RecordRefreshOutcome(attempt.Id, t.Status == TaskStatus.RanToCompletion && t.Result != null);
-                });
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
 
             _logger.LogInformation("Cache is not expired and the option to force refresh was not set, retrieving features from cache");
@@ -188,16 +193,15 @@ namespace GrowthBook.Api
                     return false;
                 }
 
-                // Use TaskFactory.StartNew to decouple from the current SynchronizationContext.
-                // This prevents threading issues in .NET Framework MVC when the original HttpContext
-                // thread is no longer available after the HTTP request completes.
+                // Started on the thread pool, not on the caller's scheduler or synchronization context. A
+                // caller waiting synchronously on a single-threaded one would otherwise hold the only thread
+                // the fetch could run on, and every later caller would join a fetch that never starts.
                 //
                 // The shared fetch deliberately answers to no caller's token: others join this task, and
                 // in a web application a token belongs to one request, which could abort and take a fetch
                 // everyone else is waiting on with it. Passing null rather than CancellationToken.None
                 // leaves the worker on its own cancellation, which Cancel() still trips.
-                var taskFactory = new TaskFactory(CancellationToken.None);
-                var started = taskFactory.StartNew(async () => await _backgroundRefreshWorker.RefreshCacheFromApi(null)).Unwrap();
+                var started = Task.Run(() => _backgroundRefreshWorker.RefreshCacheFromApi(null));
 
                 _inFlightRefresh = started;
                 _inFlightRefreshId++;

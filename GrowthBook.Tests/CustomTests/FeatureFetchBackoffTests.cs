@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
+using GrowthBook.Exceptions;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -99,6 +100,23 @@ public class FeatureFetchBackoffTests
 
     private static GrowthBookRetrievalOptions Blocking => new GrowthBookRetrievalOptions { WaitForCompletion = true };
 
+    /// <summary>
+    /// Waits for a refresh, and says whether the backoff window refused it without a request.
+    /// </summary>
+    private static async Task<bool> RefusedByTheWindow(FeatureRepository repository)
+    {
+        try
+        {
+            await repository.GetFeatures(Blocking);
+
+            return false;
+        }
+        catch (FeatureLoadException)
+        {
+            return true;
+        }
+    }
+
     [Fact]
     public async Task RepeatedCallsWhileTheApiIsDownDoNotFireARequestEachTime()
     {
@@ -108,13 +126,56 @@ public class FeatureFetchBackoffTests
 
         await cache.RefreshWith(FeatureSet());
 
-        for (var i = 0; i < 20; i++)
+        (await RefusedByTheWindow(repository)).Should().BeFalse("the first call is the failed attempt itself");
+
+        for (var i = 1; i < 20; i++)
         {
-            await repository.GetFeatures(Blocking);
+            (await RefusedByTheWindow(repository)).Should().BeTrue(
+                "a caller waiting for a refresh is told it did not happen rather than handed the cache as if it had");
         }
 
         worker.Attempts.Should().Be(1,
             "because after the first failure the backoff window holds off the rest - otherwise an unreachable API is hit once per evaluation");
+    }
+
+    /// <summary>
+    /// The shared fetch was started on the caller's scheduler. A caller waiting synchronously on a single-threaded
+    /// one held the only thread the fetch could run on, so the fetch never started and every caller after it hung.
+    /// </summary>
+    [Fact]
+    public async Task AFetchStartedFromABusySingleThreadedSchedulerStillRuns()
+    {
+        var worker = new ScriptedWorker(_ => FeatureSet());
+        var repository = CreateRepository(worker, new ManualClock(), out _);
+        var singleThreaded = new ConcurrentExclusiveSchedulerPair().ExclusiveScheduler;
+
+        var waitingSynchronously = Task.Factory.StartNew(
+            () => repository.GetFeatures().Wait(TimeSpan.FromSeconds(5)),
+            CancellationToken.None, TaskCreationOptions.None, singleThreaded);
+
+        (await waitingSynchronously).Should().BeTrue("the fetch has to run although the scheduler the call came from is busy waiting for it");
+        worker.Attempts.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ARefreshTheWindowRefusesIsReportedAsAFailure()
+    {
+        var worker = new ScriptedWorker(_ => null);
+        var repository = CreateRepository(worker, new ManualClock(), out var cache);
+        await cache.RefreshWith(FeatureSet());
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            FeatureRepository = repository,
+            LoggerFactory = Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance
+        });
+
+        (await growthBook.RefreshFeatures(force: false)).Success.Should().BeFalse("the API is down");
+
+        var refused = await growthBook.RefreshFeatures(force: false);
+
+        refused.Success.Should().BeFalse("no request was made, so nothing was refreshed");
+        worker.Attempts.Should().Be(1);
     }
 
     [Fact]
@@ -127,12 +188,12 @@ public class FeatureFetchBackoffTests
         await cache.RefreshWith(FeatureSet());
 
         await repository.GetFeatures(Blocking);
-        await repository.GetFeatures(Blocking);
+        (await RefusedByTheWindow(repository)).Should().BeTrue();
         worker.Attempts.Should().Be(1);
 
         clock.Advance(TimeSpan.FromSeconds(5));
 
-        await repository.GetFeatures(Blocking);
+        (await RefusedByTheWindow(repository)).Should().BeFalse();
 
         worker.Attempts.Should().Be(2, "because the first window is a couple of seconds at most");
     }
@@ -148,7 +209,7 @@ public class FeatureFetchBackoffTests
 
         for (var i = 0; i < 6; i++)
         {
-            await repository.GetFeatures(Blocking);
+            await RefusedByTheWindow(repository);
             clock.Advance(TimeSpan.FromSeconds(5));
         }
 
@@ -468,7 +529,7 @@ public class FeatureFetchBackoffTests
         // opened yet suppresses nothing, so the second call would fetch and the test would be measuring
         // scheduling rather than the gate.
         await repository.GetFeatures(Blocking);
-        worker.Attempts.Should().Be(1);
+        worker.WaitForAttempts(1).Should().BeTrue("the first call's attempt is taken off the count before waiting for quiet");
 
         await repository.GetFeatures(Background);
         worker.WaitForQuiet();
