@@ -379,6 +379,28 @@ namespace GrowthBook
             _previousAttributes = merged.DeepClone() as JObject;
         }
 
+        /// <summary>
+        /// Removes an attribute from a copy and publishes it, the way a merge is published.
+        /// </summary>
+        internal void RemoveAttribute(string key)
+        {
+            JObject changed;
+
+            lock (_attributesLock)
+            {
+                changed = Attributes?.DeepClone() as JObject ?? new JObject();
+                changed.Remove(key);
+                Attributes = changed;
+            }
+
+            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(changed))
+            {
+                TriggerRemoteEvaluationAsync(changed).ConfigureAwait(false);
+            }
+
+            _previousAttributes = changed.DeepClone() as JObject;
+        }
+
         /// <inheritdoc />
         public bool IsOn(string key)
         {
