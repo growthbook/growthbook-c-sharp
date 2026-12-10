@@ -934,8 +934,8 @@ namespace GrowthBook.Tests.CustomTests
         }
 
         /// <summary>
-        /// A factory shares one plugin between its users. Two of them seeing the same value are two facts,
-        /// not one fact and a repeat.
+        /// Users of one factory share its plugin. Two of them seeing the same value are two facts, not one fact
+        /// and a repeat.
         /// </summary>
         [Fact]
         public void UsersOfOneFactoryAreNotTakenForEachOthersRepeats()
@@ -970,12 +970,11 @@ namespace GrowthBook.Tests.CustomTests
         }
 
         /// <summary>
-        /// A tracker closed with the instance that owned it is initialised again by the next instance it is put on,
-        /// and sends that instance's events. It used to stay closed and drop all of them, and a check the previous
-        /// owner had already sent would still be taken for a repeat.
+        /// A tracker goes on sending for the next instance it is put on after the previous one was disposed, and a
+        /// check the previous instance had already sent is not taken for a repeat.
         /// </summary>
         [Fact]
-        public void ATrackerClosedByOneInstanceSendsForTheNext()
+        public void ATrackerUsedByOneInstanceAfterAnotherSendsForBoth()
         {
             var handler = new CapturingHandler(expectedPosts: 2);
             var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
@@ -1001,18 +1000,335 @@ namespace GrowthBook.Tests.CustomTests
                 second.IsOn("flag");
             }
 
+            plugin.Close();
+
             lock (handler.Posts)
             {
                 handler.Posts.SelectMany(p => p).Select(e => e["device_id"]?.Value<string>())
-                    .Should().Equal("user-1", "user-2");
+                    .Should().BeEquivalentTo(new[] { "user-1", "user-2" });
+            }
+        }
+
+        private static global::GrowthBook.GrowthBook InstanceWith(GrowthBookTrackingPlugin plugin, string user) => new global::GrowthBook.GrowthBook(new Context
+        {
+            Attributes = new JObject { ["id"] = user },
+            Features = new Dictionary<string, Feature>
+            {
+                ["flag"] = new Feature { DefaultValue = JToken.FromObject(true) },
+            },
+            LoggerFactory = NullLoggerFactory.Instance,
+            Plugins = new List<IGrowthBookPlugin> { plugin },
+        });
+
+        /// <summary>
+        /// One plugin given to instances built from separate contexts, as a singleton in dependency injection is.
+        /// Each instance took it for its own, so the second user to see a value was taken for a repeat of the
+        /// first.
+        /// </summary>
+        [Fact]
+        public void OnePluginGivenToSeparateInstancesSendsEachUsersEvents()
+        {
+            var handler = new CapturingHandler(expectedPosts: 2);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            using (var first = InstanceWith(plugin, "user-1"))
+            using (var second = InstanceWith(plugin, "user-2"))
+            {
+                first.IsOn("flag");
+                second.IsOn("flag");
+                first.IsOn("flag");
+            }
+
+            plugin.Close();
+
+            lock (handler.Posts)
+            {
+                handler.Posts.SelectMany(p => p).Select(e => e["device_id"]?.Value<string>())
+                    .Should().BeEquivalentTo(new[] { "user-1", "user-2" }, "one event per user, and the first user's second check is a repeat");
             }
         }
 
         /// <summary>
-        /// A tracker that made its own client disposes it on close, so starting again needs a new one.
+        /// Disposing one of two instances given the same plugin closed it for both, and the other's events were
+        /// refused from then on.
         /// </summary>
         [Fact]
-        public void ATrackerThatOwnsItsClientGetsANewOneWhenItStartsAgain()
+        public void DisposingOneInstanceLeavesThePluginSendingForAnother()
+        {
+            var handler = new CapturingHandler(expectedPosts: 1);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+            var staying = InstanceWith(plugin, "user-2");
+
+            using (InstanceWith(plugin, "user-1"))
+            {
+            }
+
+            staying.IsOn("flag");
+            staying.Dispose();
+            plugin.Close();
+
+            SentEvents(handler).Should().Be(1, "the instance still running has to go on sending");
+        }
+
+        /// <summary>
+        /// Disposing an instance hands its last batch over and returns, as the JavaScript SDK flushes without
+        /// waiting when an instance is destroyed. Closing the plugin itself is what waits for it.
+        /// </summary>
+        [Fact]
+        public void DisposingAnInstanceDoesNotWaitForItsBatchButClosingThePluginDoes()
+        {
+            var gate = new AsyncGate();
+            var handler = new GatedHandler(gate);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            var disposing = Stopwatch.StartNew();
+
+            using (var instance = InstanceWith(plugin, "user-1"))
+            {
+                instance.IsOn("flag");
+            }
+
+            disposing.Stop();
+            disposing.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5), "the instance hands its batch over without waiting for the ingestor");
+
+            var closing = Task.Run(plugin.Close);
+            closing.Wait(TimeSpan.FromMilliseconds(300)).Should().BeFalse("the instance's batch is still on its way");
+
+            gate.Open();
+
+            closing.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+            handler.Sends.Should().Be(1);
+
+            var instanceSends = (HashSet<Task>)typeof(GrowthBookTrackingPlugin)
+                .GetField("_instanceSends", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(plugin);
+            SpinWait.SpinUntil(() => instanceSends.Count == 0, TimeSpan.FromSeconds(5)).Should().BeTrue("a finished send is not kept");
+        }
+
+        /// <summary>
+        /// The plugin's own state closed with the first Close, and a second one returned at once instead of waiting
+        /// for what its instances had sent since: a plugin a factory had already closed waited for nothing at
+        /// shutdown.
+        /// </summary>
+        [Fact]
+        public void ClosingThePluginAgainWaitsAgain()
+        {
+            var gate = new AsyncGate();
+            var handler = new GatedHandler(gate);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            plugin.Close();
+
+            using (var instance = InstanceWith(plugin, "user-1"))
+            {
+                instance.IsOn("flag");
+            }
+
+            var closingAgain = Task.Run(plugin.Close);
+            closingAgain.Wait(TimeSpan.FromMilliseconds(300)).Should().BeFalse("the instance's batch is still on its way");
+
+            gate.Open();
+
+            closingAgain.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        }
+
+        /// <summary>
+        /// A plugin listed twice got a plugin of its own for each entry, so every event was sent twice; one plugin
+        /// takes the second delivery for a repeat.
+        /// </summary>
+        [Fact]
+        public void APluginListedTwiceSendsEachEventOnce()
+        {
+            var handler = new CapturingHandler(expectedPosts: 1);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            using (var instance = new global::GrowthBook.GrowthBook(new Context
+            {
+                Attributes = new JObject { ["id"] = "user-1" },
+                Features = new Dictionary<string, Feature>
+                {
+                    ["flag"] = new Feature { DefaultValue = JToken.FromObject(true) },
+                },
+                LoggerFactory = NullLoggerFactory.Instance,
+                Plugins = new List<IGrowthBookPlugin> { plugin, plugin },
+            }))
+            {
+                instance.IsOn("flag");
+            }
+
+            plugin.Close();
+
+            SentEvents(handler).Should().Be(1);
+        }
+
+        [Fact]
+        public void DisposingTheFactoryWaitsForTheBatchesItsUsersStillHaveOnTheirWay()
+        {
+            var gate = new AsyncGate();
+            var handler = new GatedHandler(gate);
+            var plugin = NewPlugin(handler, c => c.CloseTimeout = TimeSpan.FromSeconds(30));
+
+            var factory = new GrowthBookFactory(new Context
+            {
+                Features = new Dictionary<string, Feature>
+                {
+                    ["flag"] = new Feature { DefaultValue = JToken.FromObject(true) },
+                },
+                LoggerFactory = NullLoggerFactory.Instance,
+                Plugins = new List<IGrowthBookPlugin> { plugin },
+            });
+
+            using (var user = factory.CreateForUser(new { id = "user-1" }))
+            {
+                user.IsOn("flag");
+            }
+
+            var disposing = Task.Run(factory.Dispose);
+            disposing.Wait(TimeSpan.FromMilliseconds(300)).Should().BeFalse("the user's batch is still on its way");
+
+            gate.Open();
+
+            disposing.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+            handler.Sends.Should().Be(1);
+        }
+
+        [Fact]
+        public void ClosingThePluginDoesNotStopTheInstancesUsingIt()
+        {
+            var handler = new CapturingHandler(expectedPosts: 1);
+            var plugin = NewPlugin(handler);
+            var instance = InstanceWith(plugin, "user-1");
+
+            plugin.Close();
+
+            instance.IsOn("flag");
+            instance.Dispose();
+
+            handler.WaitForPost().Should().NotBeNull("closing the plugin waits for what its instances send rather than stopping them");
+        }
+
+        /// <summary>
+        /// A plugin given no client sends through the one shared by the process, so an instance's plugin has a client
+        /// to send through and a plugin made per request leaves no client behind.
+        /// </summary>
+        [Fact]
+        public void APluginGivenNoClientSendsThroughTheSharedOne()
+        {
+            using var ingestor = new LocalIngestor();
+            var plugin = new GrowthBookTrackingPlugin(new TrackingPluginConfig
+            {
+                ClientKey = "k",
+                IngestorHost = ingestor.Host,
+                CloseTimeout = TimeSpan.FromSeconds(30),
+            });
+
+            using (var instance = InstanceWith(plugin, "user-1"))
+            {
+                instance.IsOn("flag");
+            }
+
+            plugin.Close();
+
+            ingestor.Requests.Should().Be(1);
+        }
+
+        /// <summary>
+        /// Answers every request with 200 over a socket of its own, so a send through a real client has somewhere
+        /// to arrive.
+        /// </summary>
+        private sealed class LocalIngestor : IDisposable
+        {
+            private readonly System.Net.Sockets.TcpListener _listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            private int _requests;
+
+            public LocalIngestor()
+            {
+                _listener.Start();
+                Host = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+                _ = Task.Run(Serve);
+            }
+
+            public string Host { get; }
+
+            public int Requests => Volatile.Read(ref _requests);
+
+            private async Task Serve()
+            {
+                while (true)
+                {
+                    System.Net.Sockets.TcpClient client;
+
+                    try
+                    {
+                        client = await _listener.AcceptTcpClientAsync();
+                    }
+                    catch (Exception)
+                    {
+                        return;
+                    }
+
+                    using (client)
+                    using (var stream = client.GetStream())
+                    {
+                        var received = new System.Text.StringBuilder();
+                        var buffer = new byte[4096];
+                        var headerEnd = -1;
+                        var contentLength = 0;
+
+                        while (headerEnd < 0 || received.Length < headerEnd + 4 + contentLength)
+                        {
+                            var read = await stream.ReadAsync(buffer, 0, buffer.Length);
+
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            received.Append(System.Text.Encoding.UTF8.GetString(buffer, 0, read));
+
+                            if (headerEnd < 0 && (headerEnd = received.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal)) >= 0)
+                            {
+                                var lengthHeader = received.ToString(0, headerEnd).Split("\r\n")
+                                    .FirstOrDefault(line => line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                                contentLength = lengthHeader is null ? 0 : int.Parse(lengthHeader.Substring("Content-Length:".Length).Trim());
+                            }
+                        }
+
+                        Interlocked.Increment(ref _requests);
+
+                        var response = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        await stream.WriteAsync(response, 0, response.Length);
+                    }
+                }
+            }
+
+            public void Dispose() => _listener.Stop();
+        }
+
+        [Fact]
+        public void ADisabledPluginSaysSoOnceHoweverManyInstancesUseIt()
+        {
+            var logger = new CapturingLogger();
+            var plugin = new GrowthBookTrackingPlugin(new TrackingPluginConfig { ClientKey = null }, logger);
+
+            for (var i = 0; i < 3; i++)
+            {
+                using (InstanceWith(plugin, "user-" + i))
+                {
+                }
+            }
+
+            lock (logger.Messages)
+            {
+                logger.Messages.Count(m => m == "GrowthBookTrackingPlugin is disabled").Should().Be(1);
+            }
+        }
+
+        /// <summary>
+        /// A tracker closed and initialised again goes on sending.
+        /// </summary>
+        [Fact]
+        public void ATrackerInitialisedAgainAfterClosingSendsAgain()
         {
             var logger = new CapturingLogger();
             var plugin = new GrowthBookTrackingPlugin(new TrackingPluginConfig

@@ -17,20 +17,42 @@ namespace GrowthBook.Plugin
     /// <para>
     /// Events are flushed either when the batch reaches <see cref="TrackingPluginConfig.BatchSize"/>
     /// or when <see cref="TrackingPluginConfig.BatchTimeout"/> elapses, whichever comes first.
-    /// All remaining events are flushed on <see cref="Close"/>, which also waits for the batches
-    /// already on their way. A closed plugin starts sending again when it is initialised again, as it is
-    /// by the next instance that takes it on.
+    /// </para>
+    /// <para>
+    /// It works the way a JavaScript SDK plugin does, which each instance runs for itself. Every
+    /// <see cref="GrowthBook"/> instance it is given to works with a queue and a deduplication cache of its own,
+    /// and disposing the instance hands what is left over to be sent without waiting for it. So one plugin can be
+    /// given to any number of instances, a singleton in dependency injection included. They share its
+    /// configuration and HTTP client: <see cref="TrackingPluginConfig.HttpClient"/>, or one client for the whole
+    /// process.
+    /// </para>
+    /// <para>
+    /// <see cref="Close"/> flushes what the plugin itself holds and waits, up to
+    /// <see cref="TrackingPluginConfig.CloseTimeout"/>, for the batches its instances have handed over that are
+    /// still on their way, every time it is called. Events an instance still buffers are handed over when it is
+    /// disposed or when <see cref="TrackingPluginConfig.BatchTimeout"/> elapses, so dispose the instances before
+    /// closing the plugin at shutdown. A closed plugin starts sending again when it is initialised again.
     /// </para>
     /// <para>
     /// The plugin is disabled (no HTTP calls are made) when <see cref="TrackingPluginConfig.ClientKey"/>
     /// is null or empty.
     /// </para>
     /// </summary>
-    public sealed class GrowthBookTrackingPlugin : IGrowthBookPlugin, IExperimentViewedPlugin, IFeatureEvaluatedPlugin, IMultiUserAwarePlugin
+    public sealed class GrowthBookTrackingPlugin : IGrowthBookPlugin, IExperimentViewedPlugin, IFeatureEvaluatedPlugin, IPerInstancePlugin
     {
+        /// <summary>
+        /// The client a plugin given none sends through, one for the process as the JavaScript SDK has one fetch. A
+        /// client per plugin would leave a connection pool behind for every plugin created per request.
+        /// </summary>
+        private static readonly Lazy<HttpClient> SharedClient = new Lazy<HttpClient>(() => new HttpClient());
+
         private readonly TrackingPluginConfig _config;
-        private HttpClient _httpClient;
-        private readonly bool _ownsHttpClient;
+
+        /// <summary>
+        /// The plugin this one was created from for an instance; null for one constructed directly.
+        /// </summary>
+        private readonly GrowthBookTrackingPlugin _source;
+        private readonly HttpClient _httpClient;
         private readonly bool _disabled;
         private readonly ILogger _logger;
 
@@ -46,11 +68,13 @@ namespace GrowthBook.Plugin
 
         private Timer _timer;
         private bool _closed;
+        private int _disabledReported;
 
         /// <summary>
-        /// Whether instances that may belong to different users are sending events through this plugin.
+        /// The sends of the instances' plugins created from this one that have not finished, which closing this one
+        /// waits for.
         /// </summary>
-        private volatile bool _sharedAcrossUsers;
+        private readonly HashSet<Task> _instanceSends = new HashSet<Task>();
 
         /// <summary>
         /// The batches handed over for sending, one after another.
@@ -58,7 +82,7 @@ namespace GrowthBook.Plugin
         /// <remarks>
         /// A chain rather than a task per batch. Each flush blocks nothing and waits for the one before
         /// it, so a slow ingestor costs one pending send instead of a new worker for every batch; and
-        /// <see cref="Close"/> has a single thing to wait on before it may dispose the client.
+        /// <see cref="Close"/> has a single thing to wait on.
         /// </remarks>
         private Task _flushChain = Task.CompletedTask;
         private int _pendingBatches;
@@ -68,24 +92,28 @@ namespace GrowthBook.Plugin
             _config = config;
             _logger = logger;
             _disabled = string.IsNullOrEmpty(config.ClientKey);
-
-            if (config.HttpClient != null)
-            {
-                _httpClient = config.HttpClient;
-                _ownsHttpClient = false;
-            }
-            else
-            {
-                _httpClient = new HttpClient();
-                _ownsHttpClient = true;
-            }
+            _httpClient = config.HttpClient ?? SharedClient.Value;
         }
+
+        private GrowthBookTrackingPlugin(GrowthBookTrackingPlugin source)
+        {
+            _config = source._config;
+            _logger = source._logger;
+            _disabled = source._disabled;
+            _httpClient = source._httpClient;
+            _source = source;
+        }
+
+        IGrowthBookPlugin IPerInstancePlugin.CreateForInstance() => new GrowthBookTrackingPlugin(_source ?? this);
 
         public void Init()
         {
             if (_disabled)
             {
-                _logger?.LogWarning("GrowthBookTrackingPlugin is disabled");
+                if (Interlocked.Exchange(ref (_source ?? this)._disabledReported, 1) == 0)
+                {
+                    _logger?.LogWarning("GrowthBookTrackingPlugin is disabled");
+                }
 
                 return;
             }
@@ -97,19 +125,12 @@ namespace GrowthBook.Plugin
                     return;
                 }
 
-                if (_ownsHttpClient)
-                {
-                    _httpClient = new HttpClient();
-                }
-
                 _recentEvents.Clear();
                 _recentEventOrder.Clear();
 
                 _closed = false;
             }
         }
-
-        void IMultiUserAwarePlugin.MarkShared() => _sharedAcrossUsers = true;
 
         public void OnExperimentViewed(Experiment experiment, ExperimentResult result, JObject attributes)
         {
@@ -128,36 +149,43 @@ namespace GrowthBook.Plugin
         public void Close()
         {
             Task pending;
-            HttpClient client;
+            Task[] instanceSends;
 
             lock (_lock)
             {
-                if (_closed) return;
-                _closed = true;
-
-                _timer?.Dispose();
-                _timer = null;
-
-                var toFlush = DrainBuffer();
-
-                // The last batch joins the chain instead of being sent from here. Sent from here it would
-                // start on the caller's thread, and a caller blocking a UI thread on a handler that resumes
-                // on that same thread never wakes up. It is the last batch there will be, so the pending
-                // limit does not apply to it.
-                if (toFlush.Count > 0)
+                if (!_closed)
                 {
-                    ChainFlush(toFlush);
+                    _closed = true;
+
+                    _timer?.Dispose();
+                    _timer = null;
+
+                    var toFlush = DrainBuffer();
+
+                    // The last batch joins the chain instead of being sent from here. Sent from here it would
+                    // start on the caller's thread, and a caller blocking a UI thread on a handler that resumes
+                    // on that same thread never wakes up. It is the last batch there will be, so the pending
+                    // limit does not apply to it.
+                    if (toFlush.Count > 0)
+                    {
+                        ChainFlush(toFlush);
+                    }
                 }
 
                 pending = _flushChain;
-                client = _httpClient;
+                instanceSends = _instanceSends.ToArray();
             }
 
-            // Batches already taken out of the buffer are the ones most easily lost: the buffer looks
-            // empty, so without waiting here the client below would be disposed out from under them.
+            // An instance's plugin hands its last batch over and is done, as the JavaScript SDK flushes without
+            // waiting when an instance is destroyed; the plugin it was created from waits for it when closed.
+            if (_source != null)
+            {
+                return;
+            }
+
             try
             {
-                if (!pending.Wait(_config.ResolvedCloseTimeout()))
+                if (!Task.WhenAll(instanceSends.Concat(new[] { pending })).Wait(_config.ResolvedCloseTimeout()))
                 {
                     _logger?.LogWarning("Tracking flushes did not finish within {Timeout}; closing anyway", _config.ResolvedCloseTimeout());
                 }
@@ -166,11 +194,22 @@ namespace GrowthBook.Plugin
             {
                 _logger?.LogWarning(ex, "A tracking flush failed while closing: {Message}", ex.Message);
             }
+        }
 
-            if (_ownsHttpClient)
+        private void TrackInstanceSend(Task send)
+        {
+            lock (_lock)
             {
-                client.Dispose();
+                _instanceSends.Add(send);
             }
+
+            _ = send.ContinueWith(done =>
+            {
+                lock (_lock)
+                {
+                    _instanceSends.Remove(done);
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
         private void Enqueue(TrackingEvent trackingEvent)
@@ -299,6 +338,8 @@ namespace GrowthBook.Plugin
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 TaskScheduler.Default).Unwrap();
+
+            _source?.TrackInstanceSend(_flushChain);
         }
 
         /// <summary>
@@ -307,15 +348,8 @@ namespace GrowthBook.Plugin
         /// <remarks>
         /// The event name and its properties, matching the JavaScript SDK. Attributes are left out
         /// unless <see cref="TrackingPluginConfig.DedupeKeyAttributes"/> names some, because an
-        /// instance already belongs to one user - including them would only make every event unique
-        /// again the moment anything unrelated about that user changed.
-        /// <para>
-        /// A plugin shared by instances for different users - <see cref="GrowthBookFactory"/> builds one
-        /// per user from the same context - takes every attribute into account for feature events instead,
-        /// as the JavaScript SDK does on a multi-user client. Otherwise the second user to see a value would
-        /// be taken for a repeat of the first. Experiment events need no help: their properties carry the
-        /// hash value the user was assigned by.
-        /// </para>
+        /// instance already belongs to one user and has a cache of its own - including them would only
+        /// make every event unique again the moment anything unrelated about that user changed.
         /// </remarks>
         private string BuildDedupeKey(TrackingEvent trackingEvent)
         {
@@ -325,11 +359,7 @@ namespace GrowthBook.Plugin
                 ["properties"] = trackingEvent.Properties
             };
 
-            var identity = _config.DedupeKeyAttributes?.Count > 0
-                ? _config.DedupeKeyAttributes
-                : _sharedAcrossUsers && trackingEvent.EventName == TrackingEvent.EventFeatureEvaluated && trackingEvent.Attributes != null
-                    ? trackingEvent.Attributes.Properties().Select(property => property.Name).ToList()
-                    : (IList<string>)Array.Empty<string>();
+            var identity = _config.DedupeKeyAttributes ?? (IList<string>)Array.Empty<string>();
 
             foreach (var attribute in identity)
             {
@@ -416,7 +446,7 @@ namespace GrowthBook.Plugin
                 request.Headers.TryAddWithoutValidation("User-Agent", SdkMetadata.UserAgent);
 
                 using (var timeout = new CancellationTokenSource(_config.ResolvedRequestTimeout()))
-                using (var response = await Volatile.Read(ref _httpClient).SendAsync(request, timeout.Token).ConfigureAwait(false))
+                using (var response = await _httpClient.SendAsync(request, timeout.Token).ConfigureAwait(false))
                 {
                     if (!response.IsSuccessStatusCode)
                     {

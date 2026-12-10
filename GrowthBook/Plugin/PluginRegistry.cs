@@ -34,12 +34,16 @@ namespace GrowthBook.Plugin
         /// <param name="sharedPlugins">
         /// The plugins that came from the context this one was cloned from. Disposing the owning instance does
         /// not close them, because they belong to whoever built the original and other instances are still
-        /// using them; a shared plugin that implements <see cref="IMultiUserAwarePlugin"/> is told so on init.
-        /// Every other plugin belongs to this instance.
+        /// using them. Every other plugin belongs to this instance, and so does the one an
+        /// <see cref="IPerInstancePlugin"/> creates for it, shared or not.
         /// </param>
         internal PluginRegistry(List<IGrowthBookPlugin> plugins, IReadOnlyList<IGrowthBookPlugin> sharedPlugins = null, ILogger logger = null)
         {
-            _plugins = plugins?.ToList() ?? (IList<IGrowthBookPlugin>)Array.Empty<IGrowthBookPlugin>();
+            var forThisInstance = new Dictionary<IGrowthBookPlugin, IGrowthBookPlugin>();
+
+            _plugins = plugins?.Select(plugin => plugin is IPerInstancePlugin perInstance
+                    ? forThisInstance.TryGetValue(plugin, out var created) ? created : forThisInstance[plugin] = perInstance.CreateForInstance()
+                    : plugin).ToList() ?? (IList<IGrowthBookPlugin>)Array.Empty<IGrowthBookPlugin>();
             _sharedPlugins = sharedPlugins ?? Array.Empty<IGrowthBookPlugin>();
             _logger = logger;
 
@@ -53,11 +57,6 @@ namespace GrowthBook.Plugin
             {
                 try
                 {
-                    if (IsShared(plugin) && plugin is IMultiUserAwarePlugin multiUserAware)
-                    {
-                        multiUserAware.MarkShared();
-                    }
-
                     InitOnce(plugin);
                 }
                 catch (Exception ex)
@@ -121,18 +120,35 @@ namespace GrowthBook.Plugin
                     continue;
                 }
 
-                try
-                {
-                    plugin.Close();
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogWarning(ex, "Plugin {Plugin} Close failed", plugin.GetType().Name);
-                }
-                finally
-                {
-                    MarkClosed(plugin);
-                }
+                Close(plugin, _logger);
+            }
+        }
+
+        /// <summary>
+        /// Closes the plugins themselves, as they were put on a context, rather than the ones an instance would
+        /// work with. What <see cref="GrowthBookFactory"/> closes when it is disposed.
+        /// </summary>
+        internal static void CloseEach(IEnumerable<IGrowthBookPlugin> plugins, ILogger logger)
+        {
+            foreach (var plugin in plugins ?? Enumerable.Empty<IGrowthBookPlugin>())
+            {
+                Close(plugin, logger);
+            }
+        }
+
+        private static void Close(IGrowthBookPlugin plugin, ILogger logger)
+        {
+            try
+            {
+                plugin.Close();
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Plugin {Plugin} Close failed", plugin.GetType().Name);
+            }
+            finally
+            {
+                MarkClosed(plugin);
             }
         }
 
