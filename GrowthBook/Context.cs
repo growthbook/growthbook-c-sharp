@@ -148,7 +148,9 @@ namespace GrowthBook
         /// to the context it was put on. The instance built from that context closes its plugins when it
         /// is disposed. An instance built from a <see cref="Clone"/> does not, because the same plugin
         /// objects are still serving the original and every other clone. A <see cref="GrowthBookFactory"/>
-        /// builds every instance from a clone, so it closes the plugins itself when it is disposed.
+        /// builds every instance from a clone, so it closes the plugins itself when it is disposed. The
+        /// built-in tracking plugin is the exception: every instance works with one of its own, so it can be
+        /// shared by any number of instances.
         /// </remarks>
         public List<IGrowthBookPlugin> Plugins { get; set; }
 

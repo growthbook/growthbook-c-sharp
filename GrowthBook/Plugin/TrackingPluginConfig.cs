@@ -66,12 +66,14 @@ namespace GrowthBook.Plugin
         /// <remarks>
         /// Batches are sent one at a time, so this bounds the memory a slow or unreachable ingestor can
         /// cost. Once the limit is reached, new batches are dropped with a warning rather than queued.
+        /// Every instance the plugin is given to has a queue of its own, so the limit applies to each.
         /// </remarks>
         public int? MaxPendingBatches { get; set; }
 
         /// <summary>
-        /// How long <see cref="GrowthBookTrackingPlugin.Close"/> waits for sends already in flight.
-        /// Defaults to <see cref="DefaultCloseTimeout"/>.
+        /// How long <see cref="GrowthBookTrackingPlugin.Close"/> waits for sends already in flight, those of the
+        /// instances it was given to included. Disposing an instance does not wait. Defaults to
+        /// <see cref="DefaultCloseTimeout"/>.
         /// </summary>
         public TimeSpan? CloseTimeout { get; set; }
 
@@ -88,7 +90,8 @@ namespace GrowthBook.Plugin
         /// </summary>
         /// <remarks>
         /// A feature is evaluated wherever it is checked, so in a hot path the same fact would be sent
-        /// on every request. Events are identified by name and properties; see
+        /// every time. Every instance the plugin is given to remembers its own, so an instance per request
+        /// sends each fact once per request. Events are identified by name and properties; see
         /// <see cref="DedupeKeyAttributes"/> to take attributes into account as well.
         /// </remarks>
         public int? DedupeCacheSize { get; set; }
@@ -99,15 +102,14 @@ namespace GrowthBook.Plugin
         /// <remarks>
         /// Empty by default, because an instance already belongs to one user and an experiment event already
         /// carries the hash value it was assigned by. Name attributes here when one instance serves more than one
-        /// identity and the same feature evaluation for two of them has to be reported twice. A plugin shared by
-        /// several instances, as <see cref="GrowthBookFactory"/> shares it between users, already takes every
-        /// attribute into account for feature events when none are named, as the JavaScript SDK does.
+        /// identity and the same feature evaluation for two of them has to be reported twice. Every instance the
+        /// plugin is given to has a cache of its own, so instances for different users never need this.
         /// </remarks>
         public IList<string> DedupeKeyAttributes { get; set; }
 
         /// <summary>
-        /// Optional <see cref="System.Net.Http.HttpClient"/> to use for HTTP requests.
-        /// When not provided, an internal instance is created and owned by the plugin.
+        /// Optional <see cref="System.Net.Http.HttpClient"/> to use for HTTP requests. When not provided, the
+        /// plugin sends through one client the whole process shares, which nothing disposes.
         /// </summary>
         public HttpClient HttpClient { get; set; }
 

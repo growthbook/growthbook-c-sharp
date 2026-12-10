@@ -100,8 +100,8 @@ namespace GrowthBook
         /// <remarks>
         /// Every instance this factory creates gets a clone of that context, and an instance built from a
         /// clone does not close the plugins it shares with the others. The factory is what they were
-        /// handed to, so it closes them - which flushes what a tracking plugin still holds. Dispose it
-        /// after the instances it created.
+        /// handed to, so it closes them. A tracking plugin then waits for the batches its instances still
+        /// have on their way. Dispose it after the instances it created.
         /// </remarks>
         public void Dispose()
         {
@@ -109,7 +109,7 @@ namespace GrowthBook
 
             _disposed = true;
 
-            new PluginRegistry(_baseContext.Plugins, logger: _baseContext.LoggerFactory?.CreateLogger<GrowthBookFactory>()).CloseAll();
+            PluginRegistry.CloseEach(_baseContext.Plugins, _baseContext.LoggerFactory?.CreateLogger<GrowthBookFactory>());
         }
     }
 }

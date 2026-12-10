@@ -289,6 +289,13 @@ them when the first user is disposed would stop tracking for everyone else. The 
 instead, when it is disposed, so dispose it after the instances it created. A shared plugin gets
 `Init` once, from the first instance that uses it, not once per user.
 
+The built-in `GrowthBookTrackingPlugin` works the way a JavaScript SDK plugin does, which each instance runs
+for itself: every instance it is given to has a queue and a deduplication cache of its own, and disposing the
+instance hands what is left over to be sent without waiting for it. So one tracking plugin can be given to any
+number of instances, from separate contexts too, as a singleton in dependency injection is; they share its
+configuration and HTTP client. Closing the plugin itself, or disposing the factory it was given to, waits for
+the batches of all its instances that are still on their way.
+
 ### Built-in tracking plugin
 
 `GrowthBookTrackingPlugin` batches events and posts them to the GrowthBook ingestor:
@@ -358,28 +365,31 @@ new TrackingPluginConfig
 | `MaxPendingBatches` | 10 | Batches allowed to queue before further ones are dropped with a warning. |
 | `CloseTimeout` | 5s | How long `Close` waits for sends already under way. |
 | `RequestTimeout` | 10s | How long one batch may take to send before it is given up as failed, for your own `HttpClient` too. |
-| `HttpClient` | - | Your own client. When not supplied the plugin creates and owns one. |
+| `HttpClient` | - | Your own client. When not supplied, the plugin sends through one client the whole process shares. |
 
-Repeats are not sent twice. A feature is evaluated wherever it is checked, so in a hot path the same
-fact would otherwise reach the ingestor on every request. Events are identified by name and
+Repeats are not sent twice by one instance. A feature is evaluated wherever it is checked, so in a hot
+path the same fact would otherwise reach the ingestor every time; an instance per request sends it once
+per request. Events are identified by name and
 properties. An experiment event's properties carry the hash value the user was assigned by, so two
 users are never taken for each other. Attributes are left out of a feature event's identity, because
-one instance belongs to one user. If a single instance serves more than one identity, name the
-attributes that separate them in `DedupeKeyAttributes`. A plugin shared between instances -
-`GrowthBookFactory` shares it between users - takes every attribute into account for feature events
-when none are named, as the JavaScript SDK does on a multi-user client.
+one instance belongs to one user and has a cache of its own. If a single instance serves more than one
+identity, name the attributes that separate them in `DedupeKeyAttributes`.
 
 A batch dropped because the queue is full is forgotten by that cache as well, so the events in it are
 sent the next time they happen rather than treated as repeats of something that never left.
 
-Batches are sent one at a time, so a slow ingestor costs one request in flight rather than a thread
-per batch. A send that takes longer than `RequestTimeout` is given up and its events forgotten, like a
-failed one, so an ingestor that never answers cannot hold the queue. Once `MaxPendingBatches` are waiting, further batches are dropped and a warning logged
-rather than queued without limit.
+Each instance sends its batches one at a time, so a slow ingestor costs it one request in flight rather
+than a thread per batch. A send that takes longer than `RequestTimeout` is given up and its events forgotten, like a
+failed one, so an ingestor that never answers cannot hold the queue. Once `MaxPendingBatches` are waiting in
+one instance, its further batches are dropped and a warning logged. The last batch of an instance being
+disposed is always sent, so with an instance per request the requests in flight to a slow ingestor grow with the
+request rate.
 
-Disposing the GrowthBook instance closes the plugin, which flushes what is buffered and waits for
-batches already on their way before releasing its HTTP client. The final batch is sent from the
-thread pool like the others, and the whole wait is bounded by `CloseTimeout`.
+Disposing a GrowthBook instance hands what that instance buffered over to be sent and returns without
+waiting, as the JavaScript SDK does when an instance is destroyed. Closing the plugin waits, bounded by
+`CloseTimeout`, for the batches its instances have handed over; events an instance still holds are handed over
+when it is disposed or when `BatchTimeout` elapses. At shutdown, dispose the instances first and then close the
+plugin; a singleton in dependency injection can be closed when the application stops.
 
 ---
 
