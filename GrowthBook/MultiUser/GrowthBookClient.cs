@@ -190,7 +190,7 @@ namespace GrowthBook.MultiUser
         {
             var payload = new JObject
             {
-                ["features"] = JObject.FromObject(GetFeatures()),
+                ["features"] = JObject.FromObject(GetFeatures(), JsonUtilities.PayloadWriter),
                 ["experiments"] = new JArray()
             };
 

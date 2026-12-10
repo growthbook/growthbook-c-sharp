@@ -514,26 +514,31 @@ namespace GrowthBook
         }
 
         /// <summary>
-        /// Returns the payload as this instance holds it, as <c>getPayload</c> in the JavaScript SDK: <c>features</c>
-        /// (or <c>encryptedFeatures</c> when the payload arrived encrypted, left as received), <c>experiments</c>, and
-        /// <c>savedGroups</c> when one was supplied. Never null; the feature map is empty before the first load. A fresh object
-        /// every call, so mutating it does not affect the instance.
+        /// Returns the payload as this instance holds it, as <c>getPayload</c> in the JavaScript SDK: <c>features</c>,
+        /// <c>experiments</c>, and <c>savedGroups</c> when one was supplied. Never null; the feature map is empty before
+        /// the first load. A fresh object every call, so mutating it does not affect the instance.
         /// </summary>
-        public JObject GetPayload()
+        /// <remarks>
+        /// <c>encryptedFeatures</c>, left as received, takes the place of <c>features</c> only while the instance holds
+        /// the <see cref="Context.EncryptedFeatures"/> it was built from. Features loaded from the API are held
+        /// decrypted, so they are returned decrypted, unlike the JavaScript SDK, which keeps the payload as received.
+        /// </remarks>
+        public JObject GetPayload() => BuildPayload(_encryptedFeatures);
+
+        private JObject BuildPayload(string encryptedFeatures)
         {
             var payload = new JObject();
-            var encryptedFeatures = _encryptedFeatures;
 
             if (encryptedFeatures.IsNullOrWhitespace())
             {
-                payload["features"] = JObject.FromObject(Features ?? new Dictionary<string, Feature>());
+                payload["features"] = JObject.FromObject(Features ?? new Dictionary<string, Feature>(), JsonUtilities.PayloadWriter);
             }
             else
             {
                 payload["encryptedFeatures"] = encryptedFeatures;
             }
 
-            payload["experiments"] = JArray.FromObject(Experiments ?? new List<Experiment>());
+            payload["experiments"] = JArray.FromObject(Experiments ?? new List<Experiment>(), JsonUtilities.PayloadWriter);
 
             if (_savedGroups != null)
             {
@@ -553,7 +558,7 @@ namespace GrowthBook
         public JObject GetDecryptedPayload()
         {
             var encryptedFeatures = _encryptedFeatures;
-            var payload = GetPayload();
+            var payload = BuildPayload(encryptedFeatures);
 
             if (encryptedFeatures.IsNullOrWhitespace())
             {

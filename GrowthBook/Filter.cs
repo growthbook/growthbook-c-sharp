@@ -1,4 +1,6 @@
 using System;
+using Newtonsoft.Json.Serialization;
+using Newtonsoft.Json;
 using System.Collections.Generic;
 using System.Text;
 
@@ -7,6 +9,7 @@ namespace GrowthBook
     /// <summary>
     /// Represents an object used for mutual exclusion and filtering users out of experiments based on random hashes.
     /// </summary>
+    [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public class Filter
     {
         /// <summary>

@@ -1,4 +1,6 @@
 using System;
+using Newtonsoft.Json.Serialization;
+using Newtonsoft.Json;
 using System.Collections.Generic;
 using System.Text;
 using Newtonsoft.Json.Linq;
@@ -8,6 +10,7 @@ namespace GrowthBook
     /// <summary>
     /// Represents a prerequisite for a condition.
     /// </summary>
+    [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public class ParentCondition
     {
         /// <summary>

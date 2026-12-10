@@ -22,7 +22,12 @@ public class GrowthBookClientPayloadTests
         repository.GetFeatures(Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IDictionary<string, Feature>>(new Dictionary<string, Feature>
             {
-                ["flag"] = new Feature { DefaultValue = true }
+                ["flag"] = new Feature { DefaultValue = true },
+                ["experiment"] = new Feature
+                {
+                    DefaultValue = "control",
+                    Rules = new List<FeatureRule> { new FeatureRule { Key = "exp", Variations = new JArray("control", "treatment") } }
+                }
             }));
 
         var client = new GrowthBookClient(new Options
@@ -36,6 +41,16 @@ public class GrowthBookClientPayloadTests
         await client.InitializeAsync();
 
         return client;
+    }
+
+    [Fact]
+    public async Task AnExportedRuleCarriesNoForceItDoesNotHave()
+    {
+        using var client = await CreateClient();
+
+        var rule = (JObject)client.GetPayload()["features"]["experiment"]["rules"][0];
+
+        rule.ContainsKey("force").Should().BeFalse("an SDK reading the payload would take the rule for a force rule");
     }
 
     [Fact]

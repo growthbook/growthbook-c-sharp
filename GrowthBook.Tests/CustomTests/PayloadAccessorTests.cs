@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using GrowthBook.Exceptions;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -46,6 +48,62 @@ public class PayloadAccessorTests : UnitTest
     }
 
     private static Feature Flag(bool value) => new Feature { DefaultValue = value };
+
+    /// <summary>
+    /// Every exported rule carried <c>"force": null</c>, and an SDK reading the payload takes any rule with a force
+    /// key for a force rule.
+    /// </summary>
+    /// <summary>
+    /// Prerequisites, filters and variation keys were written in PascalCase, so a reader of the payload found no
+    /// <c>parentConditions</c> to gate on, no <c>filters</c> ranges, and no variation keys.
+    /// </summary>
+    [Fact]
+    public void NestedMembersAreExportedUnderTheNamesThePayloadUses()
+    {
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(@"{ ""flag"": { ""defaultValue"": false, ""rules"": [ {
+                ""parentConditions"": [ { ""id"": ""parent"", ""condition"": { ""value"": true }, ""gate"": true } ],
+                ""filters"": [ { ""seed"": ""s"", ""ranges"": [ [ 0, 0.5 ] ] } ],
+                ""variations"": [ false, true ], ""meta"": [ { ""key"": ""off"" }, { ""key"": ""on"" } ] } ] } }"),
+            Experiments = JsonConvert.DeserializeObject<List<Experiment>>(@"[ { ""key"": ""auto"", ""variations"": [ 0, 1 ],
+                ""urlPatterns"": [ { ""type"": ""simple"", ""include"": true, ""pattern"": ""/checkout"" } ] } ]")
+        });
+
+        var payload = growthBook.GetPayload();
+        var rule = (JObject)payload["features"]["flag"]["rules"][0];
+
+        ((string)payload["experiments"][0]["urlPatterns"][0]["pattern"]).Should().Be("/checkout");
+
+        ((bool?)rule["parentConditions"][0]["gate"]).Should().BeTrue();
+        ((string)rule["parentConditions"][0]["id"]).Should().Be("parent");
+        rule["filters"][0]["ranges"].Should().NotBeNull();
+        ((string)rule["meta"][1]["key"]).Should().Be("on");
+    }
+
+    [Fact]
+    public void AnExportedExperimentCarriesNoForceItDoesNotHave()
+    {
+        using var growthBook = Unencrypted();
+
+        ((JObject)growthBook.GetPayload()["experiments"][0]).ContainsKey("force").Should().BeFalse();
+    }
+
+    [Fact]
+    public void AnExportedRuleCarriesNoForceItDoesNotHave()
+    {
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(@"{ ""flag"": { ""defaultValue"": false, ""rules"": [
+                { ""key"": ""exp"", ""variations"": [ false, true ], ""weights"": [ 0.5, 0.5 ] },
+                { ""force"": null } ] } }")
+        });
+
+        var rules = (JArray)growthBook.GetPayload()["features"]["flag"]["rules"];
+
+        ((JObject)rules[0]).ContainsKey("force").Should().BeFalse("the experiment rule forces nothing");
+        ((JObject)rules[1]).ContainsKey("force").Should().BeTrue("a payload's own force of null is still a force rule");
+    }
 
     private static GrowthBook Unencrypted() => new GrowthBook(new Context
     {
