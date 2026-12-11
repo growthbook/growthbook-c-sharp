@@ -13,6 +13,7 @@ Powerful feature flagging and A/B testing for C# apps using [GrowthBook](https:/
 - [Integration](#integration)
 - [Usage Guide](#usage-guide)
 - [Sticky Bucketing](#sticky-bucketing)
+- [Plugins](#plugins)
 - [Models](#models)
 - [Streaming Updates](#streaming-updates)
 - [Remote Evaluation](#remote-evaluation)
@@ -238,6 +239,160 @@ Sticky bucketing ensures that users see the same experiment variant, even when u
 
 ---
 
+## Plugins
+
+A plugin observes evaluation without taking part in it. Attach one through `Context.Plugins`:
+
+```csharp
+var context = new Context
+{
+    ClientKey = "sdk-abc123",
+    Plugins = new List<IGrowthBookPlugin> { myPlugin }
+};
+```
+
+Every plugin implements `IGrowthBookPlugin`, which is the lifetime only:
+
+```csharp
+public interface IGrowthBookPlugin
+{
+    void Init();   // once, by the first instance constructed with it
+    void Close();  // once, when the instance is disposed
+}
+```
+
+Events are opted into by also implementing the interface for the ones you want. A plugin that wants
+neither still gets `Init` and `Close`:
+
+| Interface | Called |
+|---|---|
+| `IExperimentViewedPlugin` | once per distinct experiment assignment |
+| `IFeatureEvaluatedPlugin` | once per feature evaluation a caller asked for |
+
+They are separate so that a hook added in a later release does not break plugins written against
+this one. This library targets `netstandard2.0`, which has no default interface members, so anything
+declared on `IGrowthBookPlugin` would have to be implemented by every plugin that already exists.
+
+A feature evaluation is reported once per call whichever method you used - `EvalFeature`,
+`GetFeatureValue`, `IsOn`, `IsOnAsync` and the rest all report the same thing. Prerequisite features
+evaluated on the way to an answer are not reported: you asked about one feature.
+
+The attributes handed to a plugin are a copy. Anything a plugin throws is logged and swallowed, so a
+broken plugin cannot change what an evaluation returns.
+
+### Plugin lifetime
+
+A plugin belongs to the context it was put on. The instance built from that context closes its
+plugins when it is disposed. An instance built from `Context.Clone()` does not, because
+`GrowthBookFactory` clones once per user and those instances share the same plugin objects - closing
+them when the first user is disposed would stop tracking for everyone else. The factory closes them
+instead, when it is disposed, so dispose it after the instances it created. A shared plugin gets
+`Init` once, from the first instance that uses it, not once per user.
+
+The built-in `GrowthBookTrackingPlugin` works the way a JavaScript SDK plugin does, which each instance runs
+for itself: every instance it is given to has a queue and a deduplication cache of its own, and disposing the
+instance hands what is left over to be sent without waiting for it. So one tracking plugin can be given to any
+number of instances, from separate contexts too, as a singleton in dependency injection is; they share its
+configuration and HTTP client. Closing the plugin itself, or disposing the factory it was given to, waits for
+the batches of all its instances that are still on their way.
+
+### Built-in tracking plugin
+
+`GrowthBookTrackingPlugin` batches events and posts them to the GrowthBook ingestor:
+
+```csharp
+var tracking = new GrowthBookTrackingPlugin(new TrackingPluginConfig
+{
+    ClientKey = "sdk-abc123"
+});
+
+var context = new Context
+{
+    ClientKey = "sdk-abc123",
+    Plugins = new List<IGrowthBookPlugin> { tracking }
+};
+```
+
+Leaving `ClientKey` null or empty disables it: no HTTP calls are made at all.
+
+### What the tracking plugin sends, and where
+
+This plugin sends data out of your process. Read this before enabling it.
+
+Each event is posted to `{IngestorHost}/track?client_key={ClientKey}` as JSON, in the shape the
+JavaScript SDK's tracking plugin sends:
+
+| Field | Contents |
+|---|---|
+| `event_name` | `"Experiment Viewed"` or `"Feature Evaluated"` |
+| `properties_json` | for an experiment, its key, the assigned variation's key, and the hash attribute and value it was assigned by; for a feature, its key, the source, the resolved value and the variation of the experiment that decided it, if any |
+| `user_id`, `session_id`, `page_id` | **the `user_id`, `session_id` and `page_id` attributes**, or null |
+| `device_id` | **the `device_id` attribute, or else `anonymous_id`, or else `id`**, or null |
+| `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `page_title` | the `utmSource`, `utmMedium`, `utmCampaign`, `utmTerm`, `utmContent` and `pageTitle` attributes, when set |
+| `context_json` | **every other attribute you set on `Context.Attributes`**. Remote group IDs given through `Context.RemoteGroupIds` or `SetRemoteGroupIds` are not sent |
+| `sdk_language`, `sdk_version`, `url` | the SDK's language and package version; `url` is empty |
+
+The attribute fields are the ones to think about. Whatever your application put in
+`Context.Attributes` - an account id, an email address, a country, a plan - is sent to the ingestor
+with every event. If any of it identifies a person, enabling this plugin is a transfer of personal
+data to a third party, and whether that is lawful where you operate is a question for whoever owns
+data protection in your organisation. The SDK does not filter or redact attributes.
+
+If you only need targeting on an opaque identifier, set only that on `Context.Attributes`.
+
+The default host is `https://us-east-1.gb-ingest.com`. If your Managed Warehouse data region is
+`eu-west-1`, set `IngestorHost` to `https://eu-west-1.gb-ingest.com`, otherwise the events are
+accepted and discarded:
+
+```csharp
+new TrackingPluginConfig
+{
+    ClientKey = "sdk-abc123",
+    IngestorHost = "https://eu-west-1.gb-ingest.com"
+}
+```
+
+### Tracking plugin configuration
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ClientKey` | - | Required to send anything. Null or empty disables the plugin. |
+| `IngestorHost` | `https://us-east-1.gb-ingest.com` | Where events are posted. |
+| `BatchSize` | 100 | Events accumulated before a batch is sent. |
+| `BatchTimeout` | 10s | How long a partial batch waits. |
+| `DedupeCacheSize` | 1000 | How many recently sent events are remembered, so repeats are not sent again. |
+| `DedupeKeyAttributes` | none | Attributes that make two otherwise identical events distinct. |
+| `MaxPendingBatches` | 10 | Batches allowed to queue before further ones are dropped with a warning. |
+| `CloseTimeout` | 5s | How long `Close` waits for sends already under way. |
+| `RequestTimeout` | 10s | How long one batch may take to send before it is given up as failed, for your own `HttpClient` too. |
+| `HttpClient` | - | Your own client. When not supplied, the plugin sends through one client the whole process shares. |
+
+Repeats are not sent twice by one instance. A feature is evaluated wherever it is checked, so in a hot
+path the same fact would otherwise reach the ingestor every time; an instance per request sends it once
+per request. Events are identified by name and
+properties. An experiment event's properties carry the hash value the user was assigned by, so two
+users are never taken for each other. Attributes are left out of a feature event's identity, because
+one instance belongs to one user and has a cache of its own. If a single instance serves more than one
+identity, name the attributes that separate them in `DedupeKeyAttributes`.
+
+A batch dropped because the queue is full is forgotten by that cache as well, so the events in it are
+sent the next time they happen rather than treated as repeats of something that never left.
+
+Each instance sends its batches one at a time, so a slow ingestor costs it one request in flight rather
+than a thread per batch. A send that takes longer than `RequestTimeout` is given up and its events forgotten, like a
+failed one, so an ingestor that never answers cannot hold the queue. Once `MaxPendingBatches` are waiting in
+one instance, its further batches are dropped and a warning logged. The last batch of an instance being
+disposed is always sent, so with an instance per request the requests in flight to a slow ingestor grow with the
+request rate.
+
+Disposing a GrowthBook instance hands what that instance buffered over to be sent and returns without
+waiting, as the JavaScript SDK does when an instance is destroyed. Closing the plugin waits, bounded by
+`CloseTimeout`, for the batches its instances have handed over; events an instance still holds are handed over
+when it is disposed or when `BatchTimeout` elapses. At shutdown, dispose the instances first and then close the
+plugin; a singleton in dependency injection can be closed when the application stops.
+
+---
+
 ## Models
 
 The GrowthBook C# SDK uses a set of core models to define the context, features, experiments, and results. These models are essential for configuring the SDK, evaluating feature flags, and running experiments. Below is the documentation for the key models used in the SDK.
@@ -301,6 +456,9 @@ public class Context
 
     /// A repository implementation for retrieving and caching features. Optional.
     public IGrowthBookFeatureRepository FeatureRepository { get; set; }
+
+    /// Plugins that observe experiment assignments and feature evaluations. Optional.
+    public List<IGrowthBookPlugin> Plugins { get; set; }
 
     /// A logger factory implementation that will enable logging throughout the SDK. Optional.
     public ILoggerFactory LoggerFactory { get; set; }
