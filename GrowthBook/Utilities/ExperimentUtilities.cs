@@ -393,7 +393,12 @@ namespace GrowthBook.Utilities
             return -1;
         }
 
-        public static string GetStickyBucketExperimentKey(string key, int bucketVersion) => $"{key}__{bucketVersion}";
+        public static string GetStickyBucketExperimentKey(string key, int bucketVersion) => $"{KeyAsText(key)}__{bucketVersion}";
+
+        /// <summary>
+        /// An experiment key as the JavaScript SDK writes it into a string, where a missing key becomes "undefined".
+        /// </summary>
+        internal static string KeyAsText(string key) => key ?? "undefined";
 
         /// <summary>
         /// Whether any of the filters excludes this run.
