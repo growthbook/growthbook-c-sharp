@@ -48,6 +48,12 @@ namespace GrowthBook
         /// </summary>
         private readonly bool _canFetchFeatures;
         private JObject _previousAttributes;
+        private readonly object _remoteEvaluationLock = new object();
+        private long _remoteEvaluationsStarted;
+        private long _installedRemoteEvaluation;
+        private long _installedStateVersion;
+        private long _remoteEvaluationStateVersion;
+        private TaskCompletionSource<RemoteEvaluationOutcome> _stateChangeEvaluation;
         private IDictionary<string, int> _previousForcedVariations;
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
@@ -265,22 +271,21 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
+            ApplyAttributeChange(() =>
             {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
-            }
+                var reevaluate = _context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes);
 
-            Attributes = newAttributes;
-            _previousAttributes = newAttributes?.DeepClone() as JObject;
+                Attributes = newAttributes;
+
+                return reevaluate;
+            });
 
             if (attributes != null)
             {
-                Attributes = JObject.FromObject(attributes);
                 _logger?.LogDebug("Updated attributes with {Count} properties", attributes.Count);
             }
             else
             {
-                Attributes = new JObject();
                 _logger?.LogDebug("Cleared attributes");
             }
         }
@@ -293,22 +298,21 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
+            ApplyAttributeChange(() =>
             {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
-            }
+                var reevaluate = _context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes);
 
-            Attributes = newAttributes;
-            _previousAttributes = newAttributes?.DeepClone() as JObject;
+                Attributes = newAttributes;
+
+                return reevaluate;
+            });
 
             if (attributes != null)
             {
-                Attributes = JObject.FromObject(attributes);
                 _logger?.LogDebug("Updated attributes from object");
             }
             else
             {
-                Attributes = new JObject();
                 _logger?.LogDebug("Cleared attributes");
             }
         }
@@ -324,9 +328,19 @@ namespace GrowthBook
         /// <param name="remoteGroupIds">The IDs of the remote saved groups the user is in.</param>
         public Task SetRemoteGroupIds(IEnumerable<string> remoteGroupIds)
         {
-            _remoteGroupIds = remoteGroupIds?.ToList();
+            RemoteEvaluation evaluation = null;
 
-            return _context.RemoteEval ? TriggerRemoteEvaluationAsync(Attributes) : Task.CompletedTask;
+            lock (_remoteEvaluationLock)
+            {
+                _remoteGroupIds = remoteGroupIds?.ToList();
+
+                if (_context.RemoteEval)
+                {
+                    evaluation = BeginStateChangeEvaluation();
+                }
+            }
+
+            return evaluation is null ? Task.CompletedTask : TriggerRemoteEvaluationAsync(evaluation);
         }
 
         /// <summary>
@@ -339,17 +353,15 @@ namespace GrowthBook
             var oldAttributes = Attributes?.DeepClone() as JObject;
 
 
-            foreach (var kvp in additionalAttributes)
+            ApplyAttributeChange(() =>
             {
-                Attributes[kvp.Key] = JToken.FromObject(kvp.Value);
-            }
+                foreach (var kvp in additionalAttributes)
+                {
+                    Attributes[kvp.Key] = JToken.FromObject(kvp.Value);
+                }
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes))
-            {
-                TriggerRemoteEvaluationAsync(Attributes).ConfigureAwait(false);
-            }
-
-            _previousAttributes = Attributes?.DeepClone() as JObject;
+                return _context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes);
+            });
 
             _logger?.LogDebug("Merged {Count} additional attributes", additionalAttributes.Count);
         }
@@ -365,17 +377,16 @@ namespace GrowthBook
             var oldAttributes = Attributes?.DeepClone() as JObject;
 
             var additionalJObject = JObject.FromObject(additionalAttributes);
-            foreach (var property in additionalJObject.Properties())
-            {
-                Attributes[property.Name] = property.Value;
-            }
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes))
+            ApplyAttributeChange(() =>
             {
-                TriggerRemoteEvaluationAsync(Attributes).ConfigureAwait(false);
-            }
+                foreach (var property in additionalJObject.Properties())
+                {
+                    Attributes[property.Name] = property.Value;
+                }
 
-            _previousAttributes = Attributes?.DeepClone() as JObject;
+                return _context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes);
+            });
 
             _logger?.LogDebug("Merged additional attributes from object");
         }
@@ -630,8 +641,25 @@ namespace GrowthBook
                 // Use remote evaluation if enabled and configured
                 if (_context.RemoteEval && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context))
                 {
-                    var currentContext = CreateCurrentContext();
-                    features = await _featureRepository.GetFeaturesWithContext(currentContext, options, cancellationToken).ConfigureAwait(false);
+                    var outcome = await EvaluateRemotelyAsync(NumberRemoteEvaluation(), options, cancellationToken).ConfigureAwait(false);
+
+                    while (outcome == RemoteEvaluationOutcome.Superseded)
+                    {
+                        outcome = await WaitForStateChangeEvaluationAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (outcome == RemoteEvaluationOutcome.NoFeatures)
+                    {
+                        var noFeaturesMessage = "Feature repository returned null - no features were loaded";
+                        _logger.LogWarning(noFeaturesMessage);
+                        return FeatureLoadResult.CreateFailure(noFeaturesMessage);
+                    }
+
+                    // Installed by the evaluation itself, under its lock; assigning here could undo a newer one.
+                    var remoteFeatureCount = Features.Count;
+                    _logger.LogInformation("Remote evaluation has completed, retrieved '{FeatureCount}' features", remoteFeatureCount);
+
+                    return FeatureLoadResult.CreateSuccess(remoteFeatureCount);
                 }
                 else
                 {
@@ -832,32 +860,227 @@ namespace GrowthBook
         }
 
         /// <summary>
-        /// Triggers remote evaluation asynchronously when attribute changes are detected.
+        /// Changes the attributes, records them as the ones last evaluated for, and numbers the remote evaluation the
+        /// change calls for, all under the lock remote evaluations are numbered under. Done in separate steps, a second
+        /// change could compare against attributes the first had not recorded yet, decide nothing had changed, and leave
+        /// the instance with its attributes and the first change's features. The request is made once the lock is
+        /// released, from the copy taken under it.
         /// </summary>
-        /// <param name="newAttributes">The new attributes</param>
-        private async Task TriggerRemoteEvaluationAsync(JObject newAttributes)
+        /// <param name="change">Changes the attributes and says whether remote evaluation has to run again.</param>
+        private void ApplyAttributeChange(Func<bool> change)
+        {
+            RemoteEvaluation evaluation = null;
+
+            lock (_remoteEvaluationLock)
+            {
+                var reevaluate = change();
+
+                _previousAttributes = Attributes?.DeepClone() as JObject;
+
+                if (reevaluate)
+                {
+                    evaluation = BeginStateChangeEvaluation();
+                }
+            }
+
+            if (evaluation != null)
+            {
+                _ = TriggerRemoteEvaluationAsync(evaluation);
+            }
+        }
+
+        /// <summary>
+        /// Runs the remote evaluation a change of attributes or remote group IDs called for, and tells the loads it
+        /// overtook how it ended.
+        /// </summary>
+        private async Task TriggerRemoteEvaluationAsync(RemoteEvaluation evaluation)
         {
             try
             {
                 _logger?.LogDebug("Triggering remote evaluation due to attribute changes");
 
-                var currentContext = CreateCurrentContext();
-                var features = await _featureRepository.GetFeaturesWithContext(currentContext).ConfigureAwait(false);
+                var outcome = await EvaluateRemotelyAsync(evaluation, null, null).ConfigureAwait(false);
 
-                if (features != null)
+                evaluation.Completion.TrySetResult(outcome);
+
+                if (outcome == RemoteEvaluationOutcome.Installed)
                 {
-                    Features = features;
-                    _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
+                    _logger?.LogDebug("Remote evaluation completed, updated {Count} features", Features.Count);
                 }
             }
             catch (Exception ex)
             {
+                evaluation.Completion.TrySetException(ex);
+
+                // Marks the failure observed: no load may ever wait for it.
+                _ = evaluation.Completion.Task.Exception;
+
                 _logger?.LogWarning(ex, "Failed to trigger remote evaluation, continuing with cached features");
             }
         }
 
+        private enum RemoteEvaluationOutcome
+        {
+            Installed,
+            NoFeatures,
+            Superseded
+        }
+
         /// <summary>
-        /// Creates a context object with current state for remote evaluation.
+        /// A remote evaluation's number, the version of the state it was asked for with, and a copy of that state.
+        /// </summary>
+        private sealed class RemoteEvaluation
+        {
+            public RemoteEvaluation(long number, long stateVersion, Context request, TaskCompletionSource<RemoteEvaluationOutcome> completion)
+            {
+                Number = number;
+                StateVersion = stateVersion;
+                Request = request;
+                Completion = completion;
+            }
+
+            public long Number { get; }
+
+            public long StateVersion { get; }
+
+            public Context Request { get; }
+
+            /// <summary>
+            /// Set for an evaluation a change of state started, and finished when it ends or the next change starts.
+            /// </summary>
+            public TaskCompletionSource<RemoteEvaluationOutcome> Completion { get; }
+        }
+
+        /// <summary>
+        /// Numbers a remote evaluation and copies the state it is asked for with, under the lock that state is changed
+        /// under, so the request carries the state its version says it does.
+        /// </summary>
+        private RemoteEvaluation NumberRemoteEvaluation(TaskCompletionSource<RemoteEvaluationOutcome> completion = null)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                return new RemoteEvaluation(++_remoteEvaluationsStarted, _remoteEvaluationStateVersion, CreateCurrentContext(), completion);
+            }
+        }
+
+        /// <summary>
+        /// Records that the state remote evaluations are asked for with has changed, and numbers the evaluation the change
+        /// calls for. The previous change's evaluation is superseded from now on, so the loads waiting for it move on to
+        /// this one instead of waiting for a request whose answer can no longer be installed. Called under the lock the
+        /// change is made under.
+        /// </summary>
+        private RemoteEvaluation BeginStateChangeEvaluation()
+        {
+            _remoteEvaluationStateVersion++;
+
+            var replaced = _stateChangeEvaluation;
+            _stateChangeEvaluation = new TaskCompletionSource<RemoteEvaluationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            replaced?.TrySetResult(RemoteEvaluationOutcome.Superseded);
+
+            return NumberRemoteEvaluation(_stateChangeEvaluation);
+        }
+
+        /// <summary>
+        /// Evaluates remotely, and installs the answer if the state it was asked for with is still current and no answer
+        /// to a later request is installed already.
+        /// </summary>
+        /// <remarks>
+        /// An answer asked for before the attributes or remote group IDs changed is for state the instance no longer has,
+        /// whichever arrives first, and is superseded; so is such a request that fails, unless its caller cancelled it.
+        /// Requests for the same state do not supersede one another: an answer arriving after a later one's is left out,
+        /// and the features its caller asked for are loaded all the same. Installing an answer also ends the wait of the
+        /// loads the latest change overtook, whatever that change's own request still does.
+        /// </remarks>
+        private async Task<RemoteEvaluationOutcome> EvaluateRemotelyAsync(RemoteEvaluation evaluation, GrowthBookRetrievalOptions options, CancellationToken? cancellationToken)
+        {
+            IDictionary<string, Feature> features;
+
+            try
+            {
+                features = await _featureRepository.GetFeaturesWithContext(evaluation.Request, options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (!(cancellationToken?.IsCancellationRequested ?? false)
+                && Interlocked.Read(ref _remoteEvaluationStateVersion) != evaluation.StateVersion)
+            {
+                return RemoteEvaluationOutcome.Superseded;
+            }
+
+            lock (_remoteEvaluationLock)
+            {
+                if (evaluation.StateVersion != _remoteEvaluationStateVersion)
+                {
+                    return RemoteEvaluationOutcome.Superseded;
+                }
+
+                if (features is null)
+                {
+                    return RemoteEvaluationOutcome.NoFeatures;
+                }
+
+                if (evaluation.Number > _installedRemoteEvaluation)
+                {
+                    _installedRemoteEvaluation = evaluation.Number;
+                    _installedStateVersion = evaluation.StateVersion;
+                    Features = features;
+                    _stateChangeEvaluation?.TrySetResult(RemoteEvaluationOutcome.Installed);
+                }
+
+                return RemoteEvaluationOutcome.Installed;
+            }
+        }
+
+        /// <summary>
+        /// Waits for the evaluation the latest change of state started, without holding up a caller that cancels, and
+        /// reports how it ended. One overtaken in turn reports itself superseded, and the caller waits again. One that
+        /// fails or brings no features does not fail the caller when another request already installed features for
+        /// the current state.
+        /// </summary>
+        private async Task<RemoteEvaluationOutcome> WaitForStateChangeEvaluationAsync(CancellationToken? cancellationToken)
+        {
+            Task<RemoteEvaluationOutcome> evaluation;
+
+            lock (_remoteEvaluationLock)
+            {
+                evaluation = _stateChangeEvaluation?.Task ?? Task.FromResult(RemoteEvaluationOutcome.Installed);
+            }
+
+            var token = cancellationToken ?? CancellationToken.None;
+
+            if (token.CanBeCanceled)
+            {
+                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                using (token.Register(() => cancelled.TrySetResult(true)))
+                {
+                    await Task.WhenAny(evaluation, cancelled.Task).ConfigureAwait(false);
+                }
+
+                token.ThrowIfCancellationRequested();
+            }
+
+            try
+            {
+                var outcome = await evaluation.ConfigureAwait(false);
+
+                return outcome == RemoteEvaluationOutcome.NoFeatures && IsCurrentStateInstalled() ? RemoteEvaluationOutcome.Installed : outcome;
+            }
+            catch (Exception) when (IsCurrentStateInstalled())
+            {
+                return RemoteEvaluationOutcome.Installed;
+            }
+        }
+
+        private bool IsCurrentStateInstalled()
+        {
+            lock (_remoteEvaluationLock)
+            {
+                return _installedStateVersion == _remoteEvaluationStateVersion;
+            }
+        }
+
+        /// <summary>
+        /// Creates a context object with current state for remote evaluation. The attributes are copied: the request is
+        /// made after the lock is released, and they can be merged into meanwhile.
         /// </summary>
         /// <returns>A context object with current state</returns>
         private Context CreateCurrentContext()
@@ -868,7 +1091,7 @@ namespace GrowthBook
                 ApiHost = _context.ApiHost,
                 ClientKey = _context.ClientKey,
                 CacheKeyAttributes = _context.CacheKeyAttributes,
-                Attributes = Attributes,
+                Attributes = Attributes?.DeepClone() as JObject,
                 RemoteGroupIds = _remoteGroupIds,
                 ForcedVariations = ForcedVariations,
                 Url = Url
