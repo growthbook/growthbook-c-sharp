@@ -72,7 +72,7 @@ namespace GrowthBook.Extensions
             if (string.IsNullOrEmpty(key))
                 throw new ArgumentException("Attribute key cannot be null or empty", nameof(key));
 
-            growthBook.Attributes[key] = JToken.FromObject(value);
+            growthBook.MergeAttributes(new Dictionary<string, object> { [key] = value });
             return growthBook;
         }
 
@@ -86,7 +86,7 @@ namespace GrowthBook.Extensions
         {
             if (!string.IsNullOrEmpty(key))
             {
-                growthBook.Attributes.Remove(key);
+                growthBook.RemoveAttribute(key);
             }
             return growthBook;
         }
