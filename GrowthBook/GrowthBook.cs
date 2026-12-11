@@ -619,6 +619,26 @@ namespace GrowthBook
             }
         }
 
+        /// <summary>
+        /// Refreshes the feature definitions from the API. With <paramref name="force"/> set the request is
+        /// made regardless of how fresh the cache is, and any configured refresh interval is ignored;
+        /// evaluation keeps using the cached values until the new ones arrive. Without it, a refresh asked for
+        /// while attempts are held off after a failed fetch is reported as a failure, and no request is made.
+        /// </summary>
+        /// <param name="force">Whether to bypass the cache freshness check.</param>
+        /// <param name="cancellationToken">The cancellation token for this operation.</param>
+        /// <returns>A <see cref="FeatureLoadResult"/> describing the outcome.</returns>
+        public Task<FeatureLoadResult> RefreshFeatures(bool force = true, CancellationToken? cancellationToken = null)
+        {
+            var options = new GrowthBookRetrievalOptions
+            {
+                ForceRefresh = force,
+                WaitForCompletion = true
+            };
+
+            return LoadFeaturesWithResult(options, cancellationToken);
+        }
+
         /// <inheritdoc />
         public async Task<FeatureLoadResult> LoadFeaturesWithResult(GrowthBookRetrievalOptions options = null, CancellationToken? cancellationToken = null)
         {
