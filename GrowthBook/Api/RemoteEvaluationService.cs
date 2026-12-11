@@ -31,6 +31,9 @@ namespace GrowthBook.Api
             [JsonProperty("contextualBandits")]
             public JToken ContextualBandits { get; set; }
 
+            [JsonProperty("interleavings")]
+            public JToken Interleavings { get; set; }
+
             [JsonProperty("dateUpdated")]
             public DateTimeOffset? DateUpdated { get; set; }
         }
@@ -118,7 +121,8 @@ namespace GrowthBook.Api
                                     featuresResponse?.Count ?? 0);
 
                                 return RemoteEvaluationResponse.CreateSuccess(featuresResponse, apiResponse.DateUpdated,
-                                    ContextualBanditUtilities.ReadDefinitions(apiResponse.ContextualBandits, _logger));
+                                    ContextualBanditUtilities.ReadDefinitions(apiResponse.ContextualBandits, _logger),
+                                    InterleavingUtilities.ReadDefinitions(apiResponse.Interleavings, _logger));
                             }
                             else
                             {

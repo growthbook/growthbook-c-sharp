@@ -4,7 +4,8 @@ using System.Threading.Tasks;
 namespace GrowthBook
 {
     /// <summary>
-    /// Stores a payload's features together with the contextual bandit definitions they were published with.
+    /// Stores a payload's features together with the contextual bandit and interleaving definitions they were
+    /// published with.
     /// </summary>
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBookFeatureCache"/> on purpose. This library targets netstandard2.0,
