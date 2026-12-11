@@ -51,6 +51,10 @@ namespace GrowthBook
         private IDictionary<string, int> _previousForcedVariations;
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
+        private volatile IDictionary<string, JToken> _forcedFeatures;
+        private readonly object _remoteEvaluationLock = new object();
+        private long _remoteEvaluationsStarted;
+        private long _installedRemoteEvaluation;
         private readonly List<Action<Experiment, ExperimentResult>> _subscribers
             = new List<Action<Experiment, ExperimentResult>>();
         private readonly List<Func<Experiment, ExperimentResult, Task>> _asyncSubscribers
@@ -73,6 +77,7 @@ namespace GrowthBook
             Features = context.Features?.ToDictionary(k => k.Key, v => v.Value) ?? new Dictionary<string, Feature>();
             Experiments = context.Experiments ?? new List<Experiment>();
             ForcedVariations = context.ForcedVariations;
+            _forcedFeatures = CopyForcedFeatures(context.ForcedFeatureValues);
 
             _qaMode = context.QaMode;
             _trackingCallback = context.TrackingCallback;
@@ -200,6 +205,26 @@ namespace GrowthBook
         /// Listing of specific experiments to always assign a specific variation (used for QA).
         /// </summary>
         public IDictionary<string, int> ForcedVariations { get; set; }
+
+        /// <summary>
+        /// Replaces the values features are forced to (used for QA). A forced feature is not evaluated: it
+        /// resolves to the given value with the <c>override</c> source, whether or not the payload defines it.
+        /// Passing null or an empty dictionary forces nothing. With remote evaluation, the features are evaluated again.
+        /// </summary>
+        public Task SetForcedFeatures(IDictionary<string, JToken> forcedFeatures)
+        {
+            _forcedFeatures = CopyForcedFeatures(forcedFeatures);
+
+            return _context.RemoteEval ? TriggerRemoteEvaluationAsync(Attributes) : Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// The values features are currently forced to, by feature key.
+        /// </summary>
+        public IDictionary<string, JToken> GetForcedFeatures() => CopyForcedFeatures(_forcedFeatures);
+
+        private static IDictionary<string, JToken> CopyForcedFeatures(IDictionary<string, JToken> forcedFeatures) =>
+            forcedFeatures?.ToDictionary(k => k.Key, v => v.Value?.DeepClone()) ?? new Dictionary<string, JToken>();
 
         /// <summary>
         /// The URL of the current page.
@@ -626,11 +651,12 @@ namespace GrowthBook
             {
                 _logger.LogInformation("Loading features from the repository");
                 IDictionary<string, Feature> features;
+                long remoteEvaluation = 0;
 
                 // Use remote evaluation if enabled and configured
                 if (_context.RemoteEval && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context))
                 {
-                    var currentContext = CreateCurrentContext();
+                    var currentContext = CaptureRemoteEvaluation(out remoteEvaluation);
                     features = await _featureRepository.GetFeaturesWithContext(currentContext, options, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -645,8 +671,18 @@ namespace GrowthBook
                     return FeatureLoadResult.CreateFailure(errorMessage);
                 }
 
-                Features = features;
-                var featureCount = Features.Count;
+                if (remoteEvaluation == 0)
+                {
+                    Features = features;
+                }
+                else if (!TryInstallRemoteEvaluation(features, remoteEvaluation))
+                {
+                    _logger.LogInformation("Loading features has completed, but a newer remote evaluation was installed while it was in flight and was kept");
+
+                    return FeatureLoadResult.CreateSuccess(Features.Count);
+                }
+
+                var featureCount = features.Count;
 
                 _logger.LogInformation($"Loading features has completed, retrieved '{featureCount}' features");
 
@@ -724,6 +760,7 @@ namespace GrowthBook
                 Enabled = Enabled,
                 QaMode = _qaMode,
                 ForcedVariations = ForcedVariations,
+                ForcedFeatureValues = _forcedFeatures,
                 TrackingCallback = TryToTrack,
                 OnExperimentAssigned = TryAssignExperimentResult,
                 OnSubscriberNotification = NotifySubscribers,
@@ -841,18 +878,52 @@ namespace GrowthBook
             {
                 _logger?.LogDebug("Triggering remote evaluation due to attribute changes");
 
-                var currentContext = CreateCurrentContext();
+                var currentContext = CaptureRemoteEvaluation(out var sequence);
                 var features = await _featureRepository.GetFeaturesWithContext(currentContext).ConfigureAwait(false);
 
-                if (features != null)
+                if (features is null)
                 {
-                    Features = features;
+                    return;
+                }
+
+                if (TryInstallRemoteEvaluation(features, sequence))
+                {
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
+                }
+                else
+                {
+                    _logger?.LogDebug("Discarded a remote evaluation answered after a newer one was installed");
                 }
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "Failed to trigger remote evaluation, continuing with cached features");
+            }
+        }
+
+        private Context CaptureRemoteEvaluation(out long sequence)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                sequence = ++_remoteEvaluationsStarted;
+
+                return CreateCurrentContext();
+            }
+        }
+
+        private bool TryInstallRemoteEvaluation(IDictionary<string, Feature> features, long sequence)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                if (sequence <= _installedRemoteEvaluation)
+                {
+                    return false;
+                }
+
+                _installedRemoteEvaluation = sequence;
+                Features = features;
+
+                return true;
             }
         }
 
@@ -871,6 +942,7 @@ namespace GrowthBook
                 Attributes = Attributes,
                 RemoteGroupIds = _remoteGroupIds,
                 ForcedVariations = ForcedVariations,
+                ForcedFeatureValues = _forcedFeatures,
                 Url = Url
             };
         }
