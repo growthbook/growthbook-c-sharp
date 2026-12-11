@@ -24,7 +24,7 @@ namespace GrowthBook
     //  feature flagging and A/B testing platform.
     //  More info at https://www.growthbook.io
     /// </summary>
-    public class GrowthBook : IGrowthBook, IDisposable
+    public class GrowthBook : IGrowthBook, IStreamingStatusSource, IDisposable
     {
         private readonly bool _qaMode;
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
@@ -93,7 +93,8 @@ namespace GrowthBook
                 CacheExpirationInSeconds = 60,
                 ClientKey = context.ClientKey,
                 DecryptionKey = context.DecryptionKey,
-                PreferServerSentEvents = true
+                PreferServerSentEvents = true,
+                StreamingRequested = false
             };
 
             // If they didn't want to include a logger factory, just create a basic one that will
@@ -501,6 +502,10 @@ namespace GrowthBook
                 return fallback;
             }
         }
+
+        /// <inheritdoc />
+        public StreamingStatus StreamingStatus =>
+            (_featureRepository as IStreamingStatusSource)?.StreamingStatus ?? StreamingStatus.Unknown;
 
         /// <inheritdoc />
         public IDictionary<string, ExperimentAssignment> GetAllResults()
