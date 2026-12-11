@@ -21,9 +21,9 @@ namespace GrowthBook
         /// features from the cache or whether the cache should be immediately used in the interim.
         /// </summary>
         /// <remarks>
-        /// After a failed fetch, further attempts are held off for a while. A waiting call that is not forced is
-        /// refused with a <see cref="Exceptions.FeatureLoadException"/> during that time instead of being handed the
-        /// cached features, since no request was made.
+        /// After a failed fetch, further attempts are held off for a while. A waiting call that is not forced comes
+        /// back with no features during that time instead of the cached ones, since no request was made, so a load or
+        /// an initialisation reports it as a failure.
         /// </remarks>
         public bool WaitForCompletion { get; set; }
     }

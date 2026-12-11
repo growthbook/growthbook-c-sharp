@@ -91,7 +91,9 @@ namespace GrowthBook.Api
                 {
                     if (options?.WaitForCompletion == true)
                     {
-                        throw new Exceptions.FeatureLoadException("Features were not refreshed: the previous attempt failed and the backoff window has not elapsed");
+                        _logger.LogWarning("Features were not refreshed: the previous attempt failed and the backoff window has not elapsed");
+
+                        return null;
                     }
 
                     _logger.LogDebug("Skipping the refresh: the previous attempt failed and the backoff window has not elapsed");

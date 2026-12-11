@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
-using GrowthBook.Exceptions;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -101,20 +100,13 @@ public class FeatureFetchBackoffTests
     private static GrowthBookRetrievalOptions Blocking => new GrowthBookRetrievalOptions { WaitForCompletion = true };
 
     /// <summary>
-    /// Waits for a refresh, and says whether the backoff window refused it without a request.
+    /// Waits for a refresh, and says whether the backoff window refused it: no features and no request.
     /// </summary>
-    private static async Task<bool> RefusedByTheWindow(FeatureRepository repository)
+    private static async Task<bool> RefusedByTheWindow(FeatureRepository repository, ScriptedWorker worker)
     {
-        try
-        {
-            await repository.GetFeatures(Blocking);
+        var attempts = worker.Attempts;
 
-            return false;
-        }
-        catch (FeatureLoadException)
-        {
-            return true;
-        }
+        return await repository.GetFeatures(Blocking) is null && worker.Attempts == attempts;
     }
 
     [Fact]
@@ -126,11 +118,11 @@ public class FeatureFetchBackoffTests
 
         await cache.RefreshWith(FeatureSet());
 
-        (await RefusedByTheWindow(repository)).Should().BeFalse("the first call is the failed attempt itself");
+        (await RefusedByTheWindow(repository, worker)).Should().BeFalse("the first call is the failed attempt itself");
 
         for (var i = 1; i < 20; i++)
         {
-            (await RefusedByTheWindow(repository)).Should().BeTrue(
+            (await RefusedByTheWindow(repository, worker)).Should().BeTrue(
                 "a caller waiting for a refresh is told it did not happen rather than handed the cache as if it had");
         }
 
@@ -154,6 +146,25 @@ public class FeatureFetchBackoffTests
             CancellationToken.None, TaskCreationOptions.None, singleThreaded);
 
         (await waitingSynchronously).Should().BeTrue("the fetch has to run although the scheduler the call came from is busy waiting for it");
+        worker.Attempts.Should().Be(1);
+    }
+
+    /// <summary>
+    /// A waiting call the window refused threw, so an initialisation retried during the window threw instead of
+    /// returning the failed result its callers handle.
+    /// </summary>
+    [Fact]
+    public async Task AWaitingCallTheWindowRefusesComesBackWithNoFeaturesRatherThanThrowing()
+    {
+        var worker = new ScriptedWorker(_ => null);
+        var repository = CreateRepository(worker, new ManualClock(), out var cache);
+        await cache.RefreshWith(FeatureSet());
+
+        await repository.GetFeatures(Blocking);
+
+        Func<Task<IDictionary<string, Feature>>> retry = () => repository.GetFeatures(Blocking);
+
+        (await retry.Should().NotThrowAsync()).Which.Should().BeNull();
         worker.Attempts.Should().Be(1);
     }
 
@@ -188,12 +199,12 @@ public class FeatureFetchBackoffTests
         await cache.RefreshWith(FeatureSet());
 
         await repository.GetFeatures(Blocking);
-        (await RefusedByTheWindow(repository)).Should().BeTrue();
+        (await RefusedByTheWindow(repository, worker)).Should().BeTrue();
         worker.Attempts.Should().Be(1);
 
         clock.Advance(TimeSpan.FromSeconds(5));
 
-        (await RefusedByTheWindow(repository)).Should().BeFalse();
+        (await RefusedByTheWindow(repository, worker)).Should().BeFalse();
 
         worker.Attempts.Should().Be(2, "because the first window is a couple of seconds at most");
     }
@@ -209,7 +220,7 @@ public class FeatureFetchBackoffTests
 
         for (var i = 0; i < 6; i++)
         {
-            await RefusedByTheWindow(repository);
+            await RefusedByTheWindow(repository, worker);
             clock.Advance(TimeSpan.FromSeconds(5));
         }
 
