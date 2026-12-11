@@ -52,8 +52,7 @@ namespace GrowthBook.Api
             _cache = cache;
             _etagCache = new LruETagCache(config.EtagCacheSize);
 
-            var hostEndpoint = config.ApiHost;
-            var trimmedHostEndpoint = new string(hostEndpoint?.Reverse().SkipWhile(x => x == '/').Reverse().ToArray());
+            var trimmedHostEndpoint = ApiInfo.ResolveApiHost(config.ApiHost);
 
             _featuresApiEndpoint = $"{trimmedHostEndpoint}/api/features/{config.ClientKey}";
             _serverSentEventsApiEndpoint = $"{trimmedHostEndpoint}/sub/{config.ClientKey}";

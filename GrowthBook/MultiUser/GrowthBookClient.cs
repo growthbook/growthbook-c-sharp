@@ -18,9 +18,10 @@ namespace GrowthBook.MultiUser
     /// Register as a singleton in DI, then pass a per-request <see cref="UserContext"/> to each evaluation call.
     /// Call <see cref="InitializeAsync"/> once after construction to load features before serving requests.
     /// </summary>
-    public class GrowthBookClient : IDisposable
+    public class GrowthBookClient : IGrowthBookApiInfoSource, IDisposable
     {
         private readonly Options _options;
+        private readonly ApiInfo _apiInfo;
         private readonly IGrowthBookFeatureRepository _repository;
         private readonly IConditionEvaluationProvider _conditionEvaluator;
         private readonly FeatureEvaluationProvider _featureEvaluator;
@@ -49,6 +50,7 @@ namespace GrowthBook.MultiUser
         public GrowthBookClient(Options options)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
+            _apiInfo = new ApiInfo(options.ApiHost, options.ClientKey);
 
             if (options.LoggerFactory != null)
             {
@@ -180,6 +182,12 @@ namespace GrowthBook.MultiUser
 
             return new Dictionary<string, Feature>(features);
         }
+
+        /// <inheritdoc />
+        public ApiInfo GetApiInfo() => _apiInfo;
+
+        /// <inheritdoc />
+        public string GetClientKey() => GetApiInfo().ClientKey;
 
         /// <summary>Cancels the background feature refresh worker and releases resources.</summary>
         public void Dispose()
