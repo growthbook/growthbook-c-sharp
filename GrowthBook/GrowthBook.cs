@@ -30,6 +30,8 @@ namespace GrowthBook
         private readonly Dictionary<string, ExperimentAssignment> _assigned;
         private readonly ConcurrentDictionary<string, byte> _tracked;
         private Action<Experiment, ExperimentResult> _trackingCallback;
+        private readonly Action<InterleaveExposure> _interleaveExposureCallback;
+        private int _warnedUnrecordedInterleaveExposure;
         private bool _disposedValue;
         private readonly IConditionEvaluationProvider _conditionEvaluator;
         private readonly FeatureEvaluationProvider _featureEvaluator;
@@ -72,12 +74,16 @@ namespace GrowthBook
             Attributes = context.Attributes;
             _remoteGroupIds = context.RemoteGroupIds?.ToList();
             Url = context.Url;
-            Features = context.Features?.ToDictionary(k => k.Key, v => v.Value) ?? new Dictionary<string, Feature>();
+            _loaded = new FeaturePayload(
+                context.Features?.ToDictionary(k => k.Key, v => v.Value) ?? new Dictionary<string, Feature>(),
+                null,
+                context.Interleavings?.ToDictionary(k => k.Key, v => v.Value));
             Experiments = context.Experiments ?? new List<Experiment>();
             ForcedVariations = context.ForcedVariations;
 
             _qaMode = context.QaMode;
             _trackingCallback = context.TrackingCallback;
+            _interleaveExposureCallback = context.InterleaveExposureCallback;
             _assigned = new Dictionary<string, ExperimentAssignment>();
             _tracked = new ConcurrentDictionary<string, byte>();
             _stickyBucketService = context.StickyBucketService;
@@ -173,8 +179,10 @@ namespace GrowthBook
 
             try
             {
-                Features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(decryptedFeaturesJson, JsonUtilities.PayloadSettings)
+                var features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(decryptedFeaturesJson, JsonUtilities.PayloadSettings)
                     ?? new Dictionary<string, Feature>();
+
+                _loaded = new FeaturePayload(features, null, _loaded.Interleavings);
             }
             catch (Exception ex)
             {
@@ -193,8 +201,8 @@ namespace GrowthBook
         /// Dictionary of the currently loaded feature objects.
         /// </summary>
         /// <remarks>
-        /// Setting it replaces the loaded features, and the contextual bandit definitions that arrived with them are
-        /// not used beside features they did not arrive with.
+        /// Setting it replaces the loaded features, and the contextual bandit and interleaving definitions that arrived
+        /// with them are not used beside features they did not arrive with.
         /// </remarks>
         public IDictionary<string, Feature> Features
         {
@@ -598,6 +606,60 @@ namespace GrowthBook
             return _featureEvaluator.EvaluateFeature(featureId, BuildEvaluationContext());
         }
 
+        /// <summary>
+        /// Merges the lists of an interleaving experiment's two rankers into one with team-draft interleaving, and
+        /// reports the impression to <see cref="Context.InterleaveExposureCallback"/>. The same payload and ranking id
+        /// always give the same order.
+        /// </summary>
+        /// <remarks>
+        /// Evaluates the loaded features, so load them first. The list is not interleaved, and nothing is reported,
+        /// when the experiment is not in the payload, its targeting excludes the user, the user has no hash attribute,
+        /// the instance is disabled or in QA mode, the second ranker fails or an item has no id. Then one ranker's
+        /// list is served and <see cref="InterleaveResult{T}.Reason"/> says why.
+        /// </remarks>
+        /// <exception cref="ArgumentException">The options are invalid.</exception>
+        /// <exception cref="Exception">Whatever <see cref="InterleaveOptions{T, TConfig}.GetList"/> threw for the list
+        /// being served.</exception>
+        public Task<InterleaveResult<T>> InterleaveAsync<T, TConfig>(InterleaveOptions<T, TConfig> options, CancellationToken cancellationToken = default)
+        {
+            var loaded = Volatile.Read(ref _loaded);
+            EvaluationContext context = null;
+
+            EvaluationContext GetContext() => context ?? (context = BuildEvaluationContext(loaded));
+
+            return Interleaver.InterleaveAsync(options, new InterleaveEnvironment
+            {
+                Payload = loaded,
+                EvaluateFeature = key => _featureEvaluator.EvaluateFeature(key, GetContext()),
+                GetAttributes = () => GetContext().GetAttributes(),
+                ExperimentsDisabled = !Enabled || _qaMode,
+                OnExposure = _interleaveExposureCallback,
+                IsFirstUnrecordedExposure = () => Interlocked.Exchange(ref _warnedUnrecordedInterleaveExposure, 1) == 0,
+                Logger = _logger
+            }, cancellationToken);
+        }
+
+        /// <summary>
+        /// The rankers of every interleaving experiment in the loaded payload, keyed by experiment key, the control
+        /// first and each config decoded into <typeparamref name="TConfig"/>. For pre-computing rankings: nothing is
+        /// evaluated or reported.
+        /// </summary>
+        /// <remarks>
+        /// An experiment is left out when it does not have exactly two rankers, when its <c>$interleave:</c> feature
+        /// is not in the payload, or when a config does not decode into <typeparamref name="TConfig"/>, which is
+        /// logged. Every call decodes the configs anew.
+        /// </remarks>
+        public IDictionary<string, IList<InterleaveRanker<TConfig>>> GetInterleaveRankers<TConfig>() =>
+            InterleavingUtilities.GetRankers<TConfig>(Volatile.Read(ref _loaded), _logger);
+
+        /// <summary>
+        /// The rankers of one interleaving experiment, as <see cref="GetInterleaveRankers{TConfig}"/> returns them, or
+        /// an empty list when it is not in the loaded payload.
+        /// </summary>
+        /// <exception cref="JsonException">A config does not decode into <typeparamref name="TConfig"/>.</exception>
+        public IList<InterleaveRanker<TConfig>> GetInterleaveRankersForKey<TConfig>(string key) =>
+            InterleavingUtilities.GetRankersForKey<TConfig>(Volatile.Read(ref _loaded), key);
+
         /// <inheritdoc />
         public ExperimentResult Run(Experiment experiment)
         {
@@ -731,10 +793,10 @@ namespace GrowthBook
         /// rather than moved, so deduplication stays where it was - in <see cref="TryToTrack"/>, keyed
         /// the same way and shared through the feature repository exactly as before.
         /// </remarks>
-        private EvaluationContext BuildEvaluationContext()
-        {
-            var loaded = Volatile.Read(ref _loaded);
+        private EvaluationContext BuildEvaluationContext() => BuildEvaluationContext(Volatile.Read(ref _loaded));
 
+        private EvaluationContext BuildEvaluationContext(FeaturePayload loaded)
+        {
             var global = new GlobalContext
             {
                 Features = loaded.Features,
@@ -786,7 +848,7 @@ namespace GrowthBook
         /// </remarks>
         private void AdoptPayload(FeaturePayload payload)
         {
-            Volatile.Write(ref _loaded, new FeaturePayload(new Dictionary<string, Feature>(payload.Features), payload.ContextualBandits));
+            Volatile.Write(ref _loaded, new FeaturePayload(new Dictionary<string, Feature>(payload.Features), payload.ContextualBandits, payload.Interleavings));
         }
 
         /// <summary>
