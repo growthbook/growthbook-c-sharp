@@ -94,6 +94,12 @@ namespace GrowthBook.MultiUser.Configuration
         /// </summary>
         public Action<Experiment, ExperimentResult> TrackingCallback { get; set; }
 
+        /// <summary>
+        /// Called once for every interleaved impression, on the thread of the interleave call. Use to report
+        /// exposures to your analytics system.
+        /// </summary>
+        public Action<InterleaveExposure> InterleaveExposureCallback { get; set; }
+
         /// <summary>Service that provides sticky bucketing to ensure consistent experiment assignments across sessions.</summary>
         public IStickyBucketService StickyBucketService { get; set; }
     
@@ -139,6 +145,7 @@ namespace GrowthBook.MultiUser.Configuration
             HttpRequestTimeoutInSeconds = HttpRequestTimeoutInSeconds,
             HttpClientFactory = HttpClientFactory,
             TrackingCallback = TrackingCallback,
+            InterleaveExposureCallback = InterleaveExposureCallback,
             StickyBucketService = StickyBucketService,
             ThrowOnInitializationFailure = ThrowOnInitializationFailure
         };

@@ -134,6 +134,12 @@ namespace GrowthBook
         public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
 
         /// <summary>
+        /// Interleaving definitions to serve with <see cref="Features"/>, keyed by experiment key. Loaded features
+        /// replace both.
+        /// </summary>
+        public IDictionary<string, InterleavingDefinition> Interleavings { get; set; }
+
+        /// <summary>
         /// If true, random assignment is disabled and only explicitly forced variations are used.
         /// </summary>
         public bool QaMode { get; set; } = false;
@@ -142,6 +148,12 @@ namespace GrowthBook
         /// Callback function used for tracking Experiment assignment.
         /// </summary>
         public Action<Experiment, ExperimentResult> TrackingCallback { get; set; }
+
+        /// <summary>
+        /// Called once for every interleaved impression, on the thread of the interleave call. Use to report
+        /// exposures to your analytics system.
+        /// </summary>
+        public Action<InterleaveExposure> InterleaveExposureCallback { get; set; }
 
         /// <summary>
         /// A repository implementation for retrieving and caching features that will override
@@ -218,8 +230,12 @@ namespace GrowthBook
                 ContextualBandits = this.ContextualBandits == null
                     ? null
                     : new Dictionary<string, ContextualBanditDefinition>(this.ContextualBandits),
+                Interleavings = this.Interleavings == null
+                    ? null
+                    : new Dictionary<string, InterleavingDefinition>(this.Interleavings),
                 QaMode = this.QaMode,
                 TrackingCallback = this.TrackingCallback,
+                InterleaveExposureCallback = this.InterleaveExposureCallback,
                 FeatureRepository = this.FeatureRepository,
                 LoggerFactory = this.LoggerFactory,
                 CachePath = this.CachePath,
