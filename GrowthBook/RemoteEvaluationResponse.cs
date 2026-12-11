@@ -28,6 +28,12 @@ namespace GrowthBook
         public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
 
         /// <summary>
+        /// Interleaving definitions the response carried, keyed by experiment key. Present only when it carried any.
+        /// </summary>
+        [JsonProperty("interleavings")]
+        public IDictionary<string, InterleavingDefinition> Interleavings { get; set; }
+
+        /// <summary>
         /// Timestamp indicating when the features were last updated.
         /// Used for cache invalidation and freshness checks.
         /// </summary>
@@ -91,11 +97,30 @@ namespace GrowthBook
             DateTimeOffset? dateUpdated,
             IDictionary<string, ContextualBanditDefinition> contextualBandits)
         {
+            return CreateSuccess(features, dateUpdated, contextualBandits, null);
+        }
+
+        /// <summary>
+        /// Creates a successful RemoteEvaluationResponse with the provided features and the contextual
+        /// bandit and interleaving definitions that came with them.
+        /// </summary>
+        /// <param name="features">The evaluated features</param>
+        /// <param name="dateUpdated">When the features were last updated</param>
+        /// <param name="contextualBandits">The bandit definitions the payload carried, if any</param>
+        /// <param name="interleavings">The interleaving definitions the payload carried, if any</param>
+        /// <returns>A successful response</returns>
+        public static RemoteEvaluationResponse CreateSuccess(
+            IDictionary<string, Feature> features,
+            DateTimeOffset? dateUpdated,
+            IDictionary<string, ContextualBanditDefinition> contextualBandits,
+            IDictionary<string, InterleavingDefinition> interleavings)
+        {
             return new RemoteEvaluationResponse
             {
                 Features = features ?? new Dictionary<string, Feature>(),
                 DateUpdated = dateUpdated ?? DateTimeOffset.UtcNow,
                 ContextualBandits = contextualBandits,
+                Interleavings = interleavings,
                 StatusCode = HttpStatusCode.OK
             };
         }
