@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 2.2.0 on,
 [release-please](https://github.com/googleapis/release-please) writes the entries from merged PR titles.
 
+## [2.2.1](https://github.com/growthbook/growthbook-c-sharp/compare/v2.2.0...v2.2.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* keep user attributes and response data out of the remote evaluation logs ([#127](https://github.com/growthbook/growthbook-c-sharp/issues/127)) ([7e8f8d5](https://github.com/growthbook/growthbook-c-sharp/commit/7e8f8d5c72bdcbb2f200b1718b1c04af628396a4))
+* load sticky bucket assignments from the service into each instance ([#129](https://github.com/growthbook/growthbook-c-sharp/issues/129)) ([c9dafee](https://github.com/growthbook/growthbook-c-sharp/commit/c9dafee5be7e5270eb5ac2a01143567030e02fa6))
+
 ## [2.2.0](https://github.com/growthbook/growthbook-c-sharp/compare/v2.1.1...v2.2.0) (2026-12-03)
 
 
