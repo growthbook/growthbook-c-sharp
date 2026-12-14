@@ -1078,6 +1078,7 @@ namespace GrowthBook
         {
             IDictionary<string, Feature> features;
             bool installed;
+            TaskCompletionSource<RemoteEvaluationOutcome> stateChange = null;
 
             try
             {
@@ -1108,13 +1109,20 @@ namespace GrowthBook
                     _installedRemoteEvaluation = evaluation.Number;
                     _installedStateVersion = evaluation.StateVersion;
                     Features = features;
-                    _stateChangeEvaluation?.TrySetResult(RemoteEvaluationOutcome.Installed);
+                    stateChange = _stateChangeEvaluation;
                 }
             }
 
             if (installed)
             {
-                RefreshStickyBuckets();
+                try
+                {
+                    RefreshStickyBuckets();
+                }
+                finally
+                {
+                    stateChange?.TrySetResult(RemoteEvaluationOutcome.Installed);
+                }
             }
 
             return RemoteEvaluationOutcome.Installed;
