@@ -46,6 +46,10 @@ namespace GrowthBook
         private readonly bool _canEvaluateRemotely;
         private readonly object _featuresLock = new object();
         private long _installedRefreshVersion;
+        private long _newestRefreshVersion;
+        private FeatureRefresh _pendingRefresh;
+        private bool _installingPendingRefreshes;
+        private Task _pendingRefreshesInstalled = Task.CompletedTask;
         private long _remoteEvaluationSequence;
         private long _publishedRemoteEvaluation;
         private readonly Context _context;
@@ -218,19 +222,114 @@ namespace GrowthBook
 
             lock (_featuresLock)
             {
-                if (_canEvaluateRemotely || _publishedRemoteEvaluation > 0)
+                if (!IsWorthInstalling(refresh))
                 {
-                    _logger.LogDebug("Ignored a shared refresh: this instance is evaluated remotely");
-
                     return;
                 }
 
-                // Refreshes are fanned out without a lock, so one can overtake another on its way here.
-                // The later arrival of the two is only worth installing if it is also the newer one.
-                if (refresh.Version <= _installedRefreshVersion)
-                {
-                    _logger.LogDebug("Discarded a refresh at version '{Version}', already at '{InstalledVersion}'", refresh.Version, _installedRefreshVersion);
+                _newestRefreshVersion = Math.Max(_newestRefreshVersion, refresh.Version);
 
+                if (_stickyBucketService != null)
+                {
+                    if (_pendingRefresh is null || refresh.Version > _pendingRefresh.Version)
+                    {
+                        _pendingRefresh = refresh;
+                    }
+
+                    if (!_installingPendingRefreshes)
+                    {
+                        _installingPendingRefreshes = true;
+                        _pendingRefreshesInstalled = Task.Run(InstallPendingRefreshes);
+                    }
+
+                    return;
+                }
+            }
+
+            InstallRefresh(refresh);
+        }
+
+        /// <summary>
+        /// Loads the sticky bucket assignments of the newest pending refresh and then installs it, until none is
+        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load, not one each.
+        /// </summary>
+        private void InstallPendingRefreshes()
+        {
+            var drained = false;
+
+            try
+            {
+                while (true)
+                {
+                    FeatureRefresh refresh;
+
+                    lock (_featuresLock)
+                    {
+                        refresh = _pendingRefresh;
+                        _pendingRefresh = null;
+
+                        if (refresh is null)
+                        {
+                            _installingPendingRefreshes = false;
+                            drained = true;
+
+                            return;
+                        }
+                    }
+
+                    try
+                    {
+                        RefreshStickyBuckets(refresh.Features, Experiments);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Could not load sticky bucket assignments for the refreshed features");
+                    }
+
+                    try
+                    {
+                        if (!_disposedValue)
+                        {
+                            InstallRefresh(refresh);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Could not install the refreshed features");
+                    }
+                }
+            }
+            finally
+            {
+                if (!drained)
+                {
+                    lock (_featuresLock)
+                    {
+                        _installingPendingRefreshes = _pendingRefresh != null;
+
+                        if (_installingPendingRefreshes)
+                        {
+                            _pendingRefreshesInstalled = Task.Run(InstallPendingRefreshes);
+                        }
+                    }
+                }
+            }
+        }
+
+        private Task PendingRefreshesInstalled()
+        {
+            lock (_featuresLock)
+            {
+                return _installingPendingRefreshes ? _pendingRefreshesInstalled : Task.CompletedTask;
+            }
+        }
+
+        private void InstallRefresh(FeatureRefresh refresh)
+        {
+            lock (_featuresLock)
+            {
+                if (!IsWorthInstalling(refresh))
+                {
                     return;
                 }
 
@@ -245,6 +344,28 @@ namespace GrowthBook
             _logger.LogDebug("Adopted '{FeatureCount}' refreshed feature(s) pushed from the repository", refresh.Features.Count);
         }
 
+        /// <remarks>Needs <see cref="_featuresLock"/> held.</remarks>
+        private bool IsWorthInstalling(FeatureRefresh refresh)
+        {
+            if (_canEvaluateRemotely || _publishedRemoteEvaluation > 0)
+            {
+                _logger.LogDebug("Ignored a shared refresh: this instance is evaluated remotely");
+
+                return false;
+            }
+
+            // Refreshes are fanned out without a lock, so one can overtake another on its way here.
+            // The later arrival of the two is only worth installing if it is also the newer one.
+            if (refresh.Version <= _installedRefreshVersion)
+            {
+                _logger.LogDebug("Discarded a refresh at version '{Version}', already at '{InstalledVersion}'", refresh.Version, _installedRefreshVersion);
+
+                return false;
+            }
+
+            return true;
+        }
+
         /// <summary>
         /// Installs the result of a load that started while <paramref name="startedAtVersion"/> was the
         /// newest refresh installed. A refresh that arrived since is newer than anything the load was
@@ -254,7 +375,7 @@ namespace GrowthBook
         {
             lock (_featuresLock)
             {
-                if (_installedRefreshVersion != startedAtVersion)
+                if (_newestRefreshVersion != startedAtVersion)
                 {
                     return false;
                 }
@@ -286,7 +407,7 @@ namespace GrowthBook
         {
             lock (_featuresLock)
             {
-                return _installedRefreshVersion;
+                return _newestRefreshVersion;
             }
         }
 
@@ -894,6 +1015,8 @@ namespace GrowthBook
                 {
                     _logger.LogInformation("Loading features has completed, but a newer refresh arrived while it was in flight and was kept");
 
+                    await PendingRefreshesInstalled().ConfigureAwait(false);
+
                     return FeatureLoadResult.CreateSuccess(Features.Count);
                 }
 
@@ -1107,6 +1230,7 @@ namespace GrowthBook
                 {
                     if (TryInstallLoadedFeatures(features, startedAtVersion))
                     {
+                        RefreshStickyBuckets();
                         _logger?.LogDebug("Adopted {Count} features from a cache read made in place of a remote evaluation", features.Count);
                     }
 
