@@ -619,6 +619,49 @@ public class InterleaveTests
     }
 
     [Fact]
+    public async Task JsonIdsBeyondDoublePrecisionStayDistinct()
+    {
+        using var growthBook = InstanceFor(Payload);
+        var lists = new Dictionary<string, IList<JToken>>
+        {
+            ["popular"] = JArray.Parse(@"[ { ""id"": 9007199254740992 }, { ""id"": 9007199254740993 } ]").ToList(),
+            ["buyers"] = JArray.Parse(@"[ { ""id"": 9007199254740993 }, { ""id"": 9007199254740994 } ]").ToList()
+        };
+
+        var result = await growthBook.InterleaveAsync(new InterleaveOptions<JToken, RankerConfig>
+        {
+            Key = "search",
+            RankingId = "r1",
+            GetList = (config, cancellationToken) => Task.FromResult(lists[config.List])
+        });
+
+        result.InExperiment.Should().BeTrue();
+        result.Result.Select(x => (long)x["id"]).Should().BeEquivalentTo(new[] { 9007199254740992L, 9007199254740993L, 9007199254740994L },
+            "each id is a different product, which reading them as doubles would merge");
+    }
+
+    [Theory]
+    [InlineData(@"{ ""id"": [ 1, 2 ] }", "1,2")]
+    [InlineData(@"{ ""id"": { ""sku"": 1 } }", "[object Object]")]
+    [InlineData(@"{ ""id"": 1.5 }", "1.5")]
+    [InlineData(@"{ ""id"": ""a"" }", "a")]
+    public void AJsonIdIsWrittenAsJavaScriptWritesIt(string item, string id)
+    {
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<JToken>()(JToken.Parse(item)).Should().Be(id);
+    }
+
+    public enum Shelf
+    {
+        Top = 2
+    }
+
+    [Fact]
+    public void AnEnumValueIsReadAsItsNumber()
+    {
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<JToken>()(new JValue(Shelf.Top)).Should().Be("2");
+    }
+
+    [Fact]
     public async Task UnrecordedExposuresAreReportedOnce()
     {
         var provider = new CapturingProvider();

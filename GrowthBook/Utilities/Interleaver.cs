@@ -521,10 +521,10 @@ namespace GrowthBook.Utilities
                 case string text:
                     return text;
                 case JValue value:
-                    return value.Type == JTokenType.Null || value.Type == JTokenType.Undefined ? null : JavaScriptText(value);
+                    return JsonId(value);
                 case JObject json:
                     var id = json["id"];
-                    return id is null || id.Type == JTokenType.Null || id.Type == JTokenType.Undefined ? null : JavaScriptText(id);
+                    return id is JValue scalar ? JsonId(scalar) : id is null ? null : JavaScriptString(id);
                 case JToken _:
                     return null;
                 case int _:
@@ -560,6 +560,36 @@ namespace GrowthBook.Utilities
             }
 
             return depth;
+        }
+
+        private static string JsonId(JValue value)
+        {
+            switch (value.Type)
+            {
+                case JTokenType.Null:
+                case JTokenType.Undefined:
+                    return null;
+                case JTokenType.Integer when !(value.Value is Enum):
+                    return Convert.ToString(value.Value, CultureInfo.InvariantCulture);
+                default:
+                    return JavaScriptText(value);
+            }
+        }
+
+        /// <summary>
+        /// A JSON array or object as JavaScript's String() writes it, so an id made of one keys the item as it does there.
+        /// </summary>
+        private static string JavaScriptString(JToken token)
+        {
+            switch (token)
+            {
+                case JArray array:
+                    return string.Join(",", array.Select(x => x is JValue value ? JsonId(value) ?? string.Empty : JavaScriptString(x)));
+                case JValue value:
+                    return JsonId(value);
+                default:
+                    return "[object Object]";
+            }
         }
 
         private static Func<object, string> FindIdMember(Type type)

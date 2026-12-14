@@ -95,8 +95,8 @@ namespace GrowthBook.MultiUser.Configuration
         public Action<Experiment, ExperimentResult> TrackingCallback { get; set; }
 
         /// <summary>
-        /// Called once for every interleaved impression, on the thread of the interleave call. Use to report
-        /// exposures to your analytics system.
+        /// Called once for every interleaved impression, before the interleave call returns, on whichever thread
+        /// finished fetching the rankers' lists. Use to report exposures to your analytics system.
         /// </summary>
         public Action<InterleaveExposure> InterleaveExposureCallback { get; set; }
 
