@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GrowthBook.Providers;
+using GrowthBook.Utilities;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 
@@ -103,8 +104,8 @@ namespace GrowthBook
         /// Reduces a decrypted SDK payload for a user whose attributes are only partly known.
         /// </summary>
         /// <param name="payload">
-        /// The decrypted payload, with <c>features</c> and optionally <c>experiments</c>, <c>savedGroups</c> and
-        /// <c>contextualBandits</c>. Other keys are copied as they are.
+        /// The decrypted payload, with <c>features</c> and optionally <c>experiments</c>, <c>savedGroups</c>,
+        /// <c>contextualBandits</c> and <c>interleavings</c>. Other keys are copied as they are.
         /// </param>
         /// <param name="attributes">The known attributes. Anything missing is unknown.</param>
         /// <param name="options">Filters by project, tag or custom field, and how prerequisites are treated.</param>
@@ -182,6 +183,14 @@ namespace GrowthBook
                 if (_payload["contextualBandits"] is JObject)
                 {
                     output["contextualBandits"] = contextualBandits;
+                }
+
+                if (output["interleavings"] is JObject interleavings)
+                {
+                    foreach (var orphan in interleavings.Properties().Where(x => !features.ContainsKey(InterleavingUtilities.FeaturePrefix + x.Name)).ToList())
+                    {
+                        orphan.Remove();
+                    }
                 }
 
                 return output;
