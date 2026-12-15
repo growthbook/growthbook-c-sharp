@@ -571,6 +571,68 @@ public class ContextualBanditPayloadTests
             "the definitions are being dropped, which a Debug line about a missing bandit does not explain");
     }
 
+    [Theory]
+    [InlineData("[ 1, 0, 0 ]", 1)]
+    [InlineData("[ 0.5, 0.2 ]", 1)]
+    [InlineData("[ 1, 0 ]", 0)]
+    public void ALeafWhoseWeightsBucketingCannotUseIsReportedOnce(string leafWeights, int expectedWarnings)
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits.Replace(@"""weights"": [ 1, 0 ]", @"""weights"": " + leafWeights));
+        var logger = new CapturingLogger();
+
+        using var growthBook = CreateLogged(payload, logger);
+
+        var result = growthBook.EvalFeature("bandit-feature").ExperimentResult;
+        growthBook.UpdateAttributes(new Dictionary<string, object> { ["id"] = "2" });
+        growthBook.EvalFeature("bandit-feature");
+
+        logger.Warnings.Where(message => message.Contains("cb-bandit")).Should().HaveCount(expectedWarnings);
+        result.VariationWeights.Should().Equal(JArray.Parse(leafWeights).Values<double>(),
+            "tracking reports the leaf's weights as the JavaScript SDK does");
+    }
+
+    [Fact]
+    public void EachFeatureSharingABanditIsReportedForItsOwnVariations()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits.Replace(@"""weights"": [ 1, 0 ]", @"""weights"": [ 1, 0, 0 ]"));
+        payload.Features["other-bandit-feature"] = payload.Features["bandit-feature"];
+        var logger = new CapturingLogger();
+
+        using var growthBook = CreateLogged(payload, logger);
+
+        growthBook.EvalFeature("bandit-feature");
+        growthBook.EvalFeature("other-bandit-feature");
+
+        logger.Warnings.Where(message => message.Contains("cb-bandit")).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void ALeafOnARuleThatCannotRunIsNotReported()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits.Replace(@"""contextualVariations"": [ ""control"", ""treatment"" ]", @"""contextualVariations"": [ ""control"" ]"));
+        var logger = new CapturingLogger();
+
+        using var growthBook = CreateLogged(payload, logger);
+
+        growthBook.EvalFeature("bandit-feature").Source.Should().Be(FeatureResult.SourceId.DefaultValue);
+
+        logger.Warnings.Where(message => message.Contains("cb-bandit")).Should().BeEmpty("no user is bucketed, with equal weights or any others");
+    }
+
+    private static GrowthBook CreateLogged(PayloadShape payload, CapturingLogger logger)
+    {
+        var loggerFactory = Substitute.For<ILoggerFactory>();
+        loggerFactory.CreateLogger(Arg.Any<string>()).Returns(logger);
+
+        return new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "1" }),
+            Features = payload.Features,
+            ContextualBandits = payload.ContextualBandits,
+            LoggerFactory = loggerFactory
+        });
+    }
+
     private sealed class CapturingLogger : ILogger<FeatureRefreshWorker>
     {
         public List<string> Warnings { get; } = new List<string>();

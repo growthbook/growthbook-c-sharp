@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using GrowthBook.Extensions;
@@ -13,6 +14,7 @@ namespace GrowthBook.Providers
     {
         private readonly ILogger _logger;
         private readonly IConditionEvaluationProvider _conditionEvaluator;
+        private readonly ConcurrentDictionary<string, bool> _reportedUnusableLeaves = new ConcurrentDictionary<string, bool>();
 
         public FeatureEvaluationProvider(
             ILogger logger,
@@ -249,6 +251,8 @@ namespace GrowthBook.Providers
 
             if (leaf?.Weights != null)
             {
+                ReportUnusableLeafWeights(leaf, definition.BanditVersion, contextualBanditRef, featureId, experiment.Variations?.Count ?? 0);
+
                 experiment.Weights = leaf.Weights;
 
                 // Bucketing prefers explicit ranges over weights, so ranges carried by the rule would decide the
@@ -279,6 +283,27 @@ namespace GrowthBook.Providers
             };
 
             _logger.LogDebug("No contextual bandit leaf matched for feature '{FeatureId}', falling back to the rule's own weights", featureId);
+        }
+
+        /// <summary>
+        /// Warns, once per feature, leaf and bandit version, when bucketing will split traffic equally instead of using the leaf's
+        /// weights because their count or sum is off. Tracking still reports the leaf's weights, as the JavaScript SDK does.
+        /// </summary>
+        private void ReportUnusableLeafWeights(ContextualBanditContext leaf, int? banditVersion, string contextualBanditRef, string featureId, int variations)
+        {
+            var total = leaf.Weights.Sum();
+
+            if (variations < 2 || (leaf.Weights.Count == variations && !(total < 0.99 || total > 1.01)))
+            {
+                return;
+            }
+
+            if (_reportedUnusableLeaves.TryAdd($"{featureId}:{contextualBanditRef}:{banditVersion}:{leaf.LeafId}", true))
+            {
+                _logger.LogWarning(
+                    "Contextual bandit '{ContextualBanditRef}' version {BanditVersion} leaf {LeafId} has {WeightCount} weights summing to {WeightTotal} for the {VariationCount} variations of feature '{FeatureId}', so users are bucketed with equal weights while tracking reports the leaf's",
+                    contextualBanditRef, banditVersion, leaf.LeafId, leaf.Weights.Count, total, variations, featureId);
+            }
         }
 
         /// <summary>
