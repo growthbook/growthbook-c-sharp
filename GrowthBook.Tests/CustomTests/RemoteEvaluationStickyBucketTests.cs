@@ -126,6 +126,99 @@ public class RemoteEvaluationStickyBucketTests
         }
     }
 
+    [Fact]
+    public async Task AnOlderAnswerForTheSameStateReturnsOnlyOnceTheNewerAnswersStickyBucketsAreLoaded()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var first = growthBook.LoadFeaturesWithResult();
+            var second = growthBook.LoadFeaturesWithResult();
+
+            service.Gate.Reset();
+            answers[1].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            answers[0].SetResult(Features());
+
+            var returnedEarly = await Task.WhenAny(first, Task.Delay(500)) == first;
+            var valueSeen = returnedEarly ? growthBook.GetFeatureValue("feature", -2) : (int?)null;
+
+            service.Gate.Set();
+            await second;
+            await first;
+
+            returnedEarly.Should().BeFalse(
+                "the load would hand back features whose sticky buckets are not loaded yet (it saw " + valueSeen + ")");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task ALoadWaitingForAnotherAnswersStickyBucketsCanBeCancelled()
+    {
+        var service = new GatedStickyBucketService();
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var impatient = growthBook.LoadFeaturesWithResult(cancellationToken: cancellation.Token);
+            var second = growthBook.LoadFeaturesWithResult();
+
+            service.Gate.Reset();
+            answers[1].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            answers[0].SetResult(Features());
+            (await Task.WhenAny(impatient, Task.Delay(500))).Should().NotBe(impatient, "the load waits for the other answer's sticky buckets");
+            cancellation.Cancel();
+
+            var result = await impatient.WaitAsync(TimeSpan.FromSeconds(5));
+
+            service.Gate.Set();
+            await second;
+
+            result.Exception.Should().BeAssignableTo<OperationCanceledException>();
+        }
+    }
+
+    [Fact]
+    public async Task ALoadWhoseChangeFailedReturnsOnlyOnceTheInstalledAnswersStickyBucketsAreLoaded()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var overtaken = growthBook.LoadFeaturesWithResult();
+            var changing = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            var current = growthBook.LoadFeaturesWithResult();
+
+            service.Gate.Reset();
+            answers[2].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            answers[0].SetResult(Features());
+            answers[1].SetException(new InvalidOperationException("The change's own request failed"));
+
+            var returnedEarly = await Task.WhenAny(overtaken, Task.Delay(500)) == overtaken;
+            var valueSeen = returnedEarly ? growthBook.GetFeatureValue("feature", -2) : (int?)null;
+            var changeReturnedEarly = changing.IsCompleted;
+
+            service.Gate.Set();
+            await current;
+            await changing;
+            (await overtaken).Success.Should().BeTrue();
+
+            returnedEarly.Should().BeFalse(
+                "the load would hand back features whose sticky buckets are not loaded yet (it saw " + valueSeen + ")");
+            changeReturnedEarly.Should().BeFalse("the change would hand back the same features while their sticky buckets are still loading");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
     private sealed class GatedStickyBucketService : IStickyBucketService
     {
         public InMemoryStickyBucketService Inner { get; } = new InMemoryStickyBucketService();

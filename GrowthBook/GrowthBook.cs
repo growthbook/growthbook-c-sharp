@@ -54,6 +54,7 @@ namespace GrowthBook
         private long _installedStateVersion;
         private long _remoteEvaluationStateVersion;
         private TaskCompletionSource<RemoteEvaluationOutcome> _stateChangeEvaluation;
+        private TaskCompletionSource<bool> _installedStickyBuckets;
         private IDictionary<string, int> _previousForcedVariations;
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
@@ -990,6 +991,10 @@ namespace GrowthBook
                 {
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", Features.Count);
                 }
+                else if (outcome == RemoteEvaluationOutcome.NoFeatures)
+                {
+                    await WaitForCurrentStateStickyBucketsAsync().ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -999,6 +1004,16 @@ namespace GrowthBook
                 _ = evaluation.Completion.Task.Exception;
 
                 _logger?.LogWarning(ex, "Failed to trigger remote evaluation, continuing with cached features");
+
+                await WaitForCurrentStateStickyBucketsAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task WaitForCurrentStateStickyBucketsAsync()
+        {
+            if (TryGetCurrentStateStickyBuckets(out var stickyBuckets))
+            {
+                await stickyBuckets.ConfigureAwait(false);
             }
         }
 
@@ -1071,14 +1086,17 @@ namespace GrowthBook
         /// An answer asked for before the attributes or remote group IDs changed is for state the instance no longer has,
         /// whichever arrives first, and is superseded; so is such a request that fails, unless its caller cancelled it.
         /// Requests for the same state do not supersede one another: an answer arriving after a later one's is left out,
-        /// and the features its caller asked for are loaded all the same. Installing an answer also ends the wait of the
-        /// loads the latest change overtook, whatever that change's own request still does.
+        /// and the features its caller asked for are loaded all the same, once the later answer's sticky buckets are.
+        /// Installing an answer also ends the wait of the loads the latest change overtook, whatever that change's own
+        /// request still does.
         /// </remarks>
         private async Task<RemoteEvaluationOutcome> EvaluateRemotelyAsync(RemoteEvaluation evaluation, GrowthBookRetrievalOptions options, CancellationToken? cancellationToken)
         {
             IDictionary<string, Feature> features;
             bool installed;
             TaskCompletionSource<RemoteEvaluationOutcome> stateChange = null;
+            TaskCompletionSource<bool> stickyBuckets = null;
+            Task installedStickyBuckets = null;
 
             try
             {
@@ -1110,6 +1128,12 @@ namespace GrowthBook
                     _installedStateVersion = evaluation.StateVersion;
                     Features = features;
                     stateChange = _stateChangeEvaluation;
+                    stickyBuckets = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _installedStickyBuckets = stickyBuckets;
+                }
+                else
+                {
+                    installedStickyBuckets = _installedStickyBuckets?.Task;
                 }
             }
 
@@ -1121,8 +1145,13 @@ namespace GrowthBook
                 }
                 finally
                 {
+                    stickyBuckets.TrySetResult(true);
                     stateChange?.TrySetResult(RemoteEvaluationOutcome.Installed);
                 }
+            }
+            else if (installedStickyBuckets?.IsCompleted == false)
+            {
+                await WaitAsync(installedStickyBuckets, cancellationToken).ConfigureAwait(false);
             }
 
             return RemoteEvaluationOutcome.Installed;
@@ -1143,38 +1172,66 @@ namespace GrowthBook
                 evaluation = _stateChangeEvaluation?.Task ?? Task.FromResult(RemoteEvaluationOutcome.Installed);
             }
 
-            var token = cancellationToken ?? CancellationToken.None;
+            await WaitAsync(evaluation, cancellationToken).ConfigureAwait(false);
 
-            if (token.CanBeCanceled)
-            {
-                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-                using (token.Register(() => cancelled.TrySetResult(true)))
-                {
-                    await Task.WhenAny(evaluation, cancelled.Task).ConfigureAwait(false);
-                }
-
-                token.ThrowIfCancellationRequested();
-            }
+            Task stickyBuckets = null;
 
             try
             {
                 var outcome = await evaluation.ConfigureAwait(false);
 
-                return outcome == RemoteEvaluationOutcome.NoFeatures && IsCurrentStateInstalled() ? RemoteEvaluationOutcome.Installed : outcome;
+                if (outcome != RemoteEvaluationOutcome.NoFeatures || !TryGetCurrentStateStickyBuckets(out stickyBuckets))
+                {
+                    return outcome;
+                }
             }
-            catch (Exception) when (IsCurrentStateInstalled())
+            catch (Exception) when (TryGetCurrentStateStickyBuckets(out stickyBuckets))
             {
-                return RemoteEvaluationOutcome.Installed;
             }
+
+            if (!stickyBuckets.IsCompleted)
+            {
+                await WaitAsync(stickyBuckets, cancellationToken).ConfigureAwait(false);
+            }
+
+            return RemoteEvaluationOutcome.Installed;
         }
 
-        private bool IsCurrentStateInstalled()
+        /// <summary>
+        /// Whether features for the current state are installed, and if so, the loading of their sticky buckets.
+        /// </summary>
+        private bool TryGetCurrentStateStickyBuckets(out Task stickyBuckets)
         {
             lock (_remoteEvaluationLock)
             {
+                stickyBuckets = _installedStickyBuckets?.Task ?? Task.CompletedTask;
+
                 return _installedStateVersion == _remoteEvaluationStateVersion;
             }
+        }
+
+        /// <summary>
+        /// Waits for the task to complete, without holding up a caller that cancels, and without observing its outcome.
+        /// </summary>
+        private static async Task WaitAsync(Task task, CancellationToken? cancellationToken)
+        {
+            var token = cancellationToken ?? CancellationToken.None;
+
+            if (!token.CanBeCanceled)
+            {
+                await Task.WhenAny(task).ConfigureAwait(false);
+
+                return;
+            }
+
+            var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using (token.Register(() => cancelled.TrySetResult(true)))
+            {
+                await Task.WhenAny(task, cancelled.Task).ConfigureAwait(false);
+            }
+
+            token.ThrowIfCancellationRequested();
         }
 
         /// <summary>
