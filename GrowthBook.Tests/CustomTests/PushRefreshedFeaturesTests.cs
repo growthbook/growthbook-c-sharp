@@ -226,7 +226,7 @@ public class PushRefreshedFeaturesTests
     };
 
     [Fact]
-    public void RefreshesArrivingWhileAnInstanceLoadsItsStickyBucketsCostOneMoreLoad()
+    public void RefreshesArrivingWhileAnInstanceLoadsItsStickyBucketsCostNoFurtherLoadWhenItCoversThem()
     {
         var repository = new ControllableRepository();
         using var gate = new ManualResetEventSlim(false);
@@ -263,7 +263,7 @@ public class PushRefreshedFeaturesTests
 
         SpinWait.SpinUntil(() => growthBook.IsOn("flag"), TimeSpan.FromSeconds(5)).Should().BeTrue("the newest refresh is the one installed");
         mostInFlight.Should().Be(1, "an instance loads for one refresh at a time, so a burst does not take a thread each");
-        calls.Should().Be(2, "the refreshes that arrived during the first load are folded into one");
+        calls.Should().Be(1, "the newest refresh needs no assignment the first load did not bring, so a stream of refreshes cannot keep the instance waiting");
     }
 
     private static void InterlockedMax(ref int target, int value)
@@ -342,11 +342,162 @@ public class PushRefreshedFeaturesTests
         SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
         repository.Push(2, ExperimentFeatures(true));
 
-        growthBook.Dispose();
+        var disposing = new Thread(() => growthBook.Dispose());
+        disposing.Start();
+        var waitedForTheLoad = SpinWait.SpinUntil(() => (disposing.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5));
         gate.Set();
+        disposing.Join(TimeSpan.FromSeconds(5)).Should().BeTrue();
 
         SpinWait.SpinUntil(() => Volatile.Read(ref calls) > 1, TimeSpan.FromMilliseconds(500));
+        waitedForTheLoad.Should().BeTrue("the caller may release the service as soon as the instance is disposed");
         calls.Should().Be(1, "the service may belong to a scope that ended with the instance");
+    }
+
+    [Fact]
+    public void AnInstanceDisposedByItsOwnStickyBucketServiceDuringARefreshDoesNotWaitForItself()
+    {
+        var repository = new ControllableRepository();
+        GrowthBook growthBook = null;
+        var disposedInside = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stickyBuckets = Substitute.For<global::GrowthBook.Services.IStickyBucketService>();
+
+        stickyBuckets.GetAllAssignments(Arg.Any<IEnumerable<string>>()).Returns(_ =>
+        {
+            growthBook.Dispose();
+            disposedInside.TrySetResult(true);
+
+            return new Dictionary<string, StickyAssignmentsDocument>();
+        });
+
+        growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            FeatureRepository = repository,
+            StickyBucketService = stickyBuckets
+        });
+
+        repository.Push(1, ExperimentFeatures(true));
+
+        disposedInside.Task.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("the load cannot wait for itself to finish");
+        SpinWait.SpinUntil(() => growthBook.Features.ContainsKey("flag"), TimeSpan.FromMilliseconds(300));
+        growthBook.Features.Should().BeEmpty("the instance was disposed before the refresh could be installed");
+    }
+
+    private static Dictionary<string, Feature> StickyExperimentFeature() => new Dictionary<string, Feature>
+    {
+        ["feature"] = new Feature
+        {
+            DefaultValue = -1,
+            Rules = new List<FeatureRule>
+            {
+                new FeatureRule
+                {
+                    Key = "exp",
+                    Variations = new JArray(0, 1),
+                    Weights = new List<double> { 0, 1 },
+                    Coverage = 1,
+                    HashAttribute = "id",
+                    Meta = new List<VariationMeta> { new VariationMeta { Key = "0" }, new VariationMeta { Key = "1" } }
+                }
+            }
+        }
+    };
+
+    [Fact]
+    public void ARefreshOvertakenWhileItsStickyBucketsLoadIsNeverServed()
+    {
+        var repository = new ControllableRepository();
+        using var gate = new ManualResetEventSlim(false);
+        GrowthBook growthBook = null;
+        var calls = 0;
+        bool? overtakenServed = null;
+        var stickyBuckets = Substitute.For<global::GrowthBook.Services.IStickyBucketService>();
+
+        stickyBuckets.GetAllAssignments(Arg.Any<IEnumerable<string>>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                gate.Wait(TimeSpan.FromSeconds(10));
+            }
+            else
+            {
+                overtakenServed = growthBook.Features.ContainsKey("flag");
+            }
+
+            return new Dictionary<string, StickyAssignmentsDocument>();
+        });
+
+        using (growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1", deviceId = "device-1" }),
+            FeatureRepository = repository,
+            StickyBucketService = stickyBuckets
+        }))
+        {
+            repository.Push(1, ExperimentFeatures(false));
+            SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            repository.Push(2, new Dictionary<string, Feature>
+            {
+                ["device-flag"] = new Feature
+                {
+                    Rules = new List<FeatureRule> { new FeatureRule { Key = "device-exp", Variations = new JArray(0, 1), HashAttribute = "deviceId" } }
+                }
+            });
+            gate.Set();
+
+            SpinWait.SpinUntil(() => growthBook.Features.ContainsKey("device-flag"), TimeSpan.FromSeconds(5))
+                .Should().BeTrue("the newest refresh is the one installed");
+            growthBook.Features.Should().NotContainKey("flag");
+            calls.Should().Be(2, "the newest refresh needs an assignment the first load did not bring");
+            overtakenServed.Should().BeFalse("the cache already serves the newer refresh, so the older one's rules must not be evaluated meanwhile");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AUserChangedWhileARefreshsStickyBucketsLoadGetsTheirOwnAssignments(bool merge)
+    {
+        var repository = new ControllableRepository();
+        using var gate = new ManualResetEventSlim(false);
+        var calls = 0;
+        var stored = new global::GrowthBook.Services.InMemoryStickyBucketService();
+        stored.SaveAssignments(new StickyAssignmentsDocument("id", "user-2", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var stickyBuckets = Substitute.For<global::GrowthBook.Services.IStickyBucketService>();
+
+        stickyBuckets.GetAllAssignments(Arg.Any<IEnumerable<string>>()).Returns(call =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                gate.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            return stored.GetAllAssignments(call.Arg<IEnumerable<string>>());
+        });
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            FeatureRepository = repository,
+            StickyBucketService = stickyBuckets
+        });
+
+        repository.Push(1, StickyExperimentFeature());
+        SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        if (merge)
+        {
+            growthBook.MergeAttributes(new { id = "user-2" });
+        }
+        else
+        {
+            growthBook.UpdateAttributes(new { id = "user-2" });
+        }
+
+        gate.Set();
+
+        SpinWait.SpinUntil(() => growthBook.Features.ContainsKey("feature"), TimeSpan.FromSeconds(5)).Should().BeTrue();
+        growthBook.GetFeatureValue("feature", -2).Should().Be(0,
+            "user-2 was assigned variation 0 before, and the refresh's load was made for user-1, so the weights alone would give 1");
     }
 
     [Fact]

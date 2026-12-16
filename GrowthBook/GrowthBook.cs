@@ -48,7 +48,12 @@ namespace GrowthBook
         private long _installedRefreshVersion;
         private long _newestRefreshVersion;
         private FeatureRefresh _pendingRefresh;
+        private FeatureRefresh _installingRefresh;
         private bool _installingPendingRefreshes;
+        private bool _refreshesStopped;
+
+        [ThreadStatic]
+        private static GrowthBook t_installingRefreshesOf;
         private Task _pendingRefreshesInstalled = Task.CompletedTask;
         private long _remoteEvaluationSequence;
         private long _publishedRemoteEvaluation;
@@ -222,7 +227,7 @@ namespace GrowthBook
 
             lock (_featuresLock)
             {
-                if (!IsWorthInstalling(refresh))
+                if (_refreshesStopped || !IsWorthInstalling(refresh))
                 {
                     return;
                 }
@@ -246,16 +251,23 @@ namespace GrowthBook
                 }
             }
 
-            InstallRefresh(refresh);
+            if (TryInstallRefresh(refresh))
+            {
+                LogRefreshAdopted(refresh);
+            }
         }
 
         /// <summary>
         /// Loads the sticky bucket assignments of the newest pending refresh and then installs it, until none is
-        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load, not one each.
+        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load at most, not one
+        /// each. A refresh overtaken during its load is not installed: the newer one is, at once if the assignments
+        /// just loaded cover it.
         /// </summary>
         private void InstallPendingRefreshes()
         {
             var drained = false;
+            var outerInstallation = t_installingRefreshesOf;
+            t_installingRefreshesOf = this;
 
             try
             {
@@ -265,8 +277,9 @@ namespace GrowthBook
 
                     lock (_featuresLock)
                     {
-                        refresh = _pendingRefresh;
+                        refresh = _refreshesStopped ? null : _pendingRefresh;
                         _pendingRefresh = null;
+                        _installingRefresh = refresh;
 
                         if (refresh is null)
                         {
@@ -277,35 +290,66 @@ namespace GrowthBook
                         }
                     }
 
+                    IList<string> loaded = null;
+
                     try
                     {
-                        RefreshStickyBuckets(refresh.Features, Experiments);
+                        loaded = RefreshStickyBuckets(refresh.Features, Experiments);
                     }
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Could not load sticky bucket assignments for the refreshed features");
                     }
 
+                    var installed = false;
+
                     try
                     {
-                        if (!_disposedValue)
+                        lock (_featuresLock)
                         {
-                            InstallRefresh(refresh);
+                            _installingRefresh = null;
+
+                            if (_refreshesStopped)
+                            {
+                                continue;
+                            }
+
+                            // The cache already serves a refresh that arrived during the load.
+                            if (_pendingRefresh?.Version > refresh.Version)
+                            {
+                                if (!AreLoadedFor(loaded, _pendingRefresh.Features))
+                                {
+                                    continue;
+                                }
+
+                                refresh = _pendingRefresh;
+                                _pendingRefresh = null;
+                            }
+
+                            installed = TryInstallRefresh(refresh);
                         }
                     }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Could not install the refreshed features");
                     }
+
+                    if (installed)
+                    {
+                        LogRefreshAdopted(refresh);
+                    }
                 }
             }
             finally
             {
+                t_installingRefreshesOf = outerInstallation;
+
                 if (!drained)
                 {
                     lock (_featuresLock)
                     {
-                        _installingPendingRefreshes = _pendingRefresh != null;
+                        _installingRefresh = null;
+                        _installingPendingRefreshes = !_refreshesStopped && _pendingRefresh != null;
 
                         if (_installingPendingRefreshes)
                         {
@@ -313,6 +357,67 @@ namespace GrowthBook
                         }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Stops installing pushed refreshes and waits for a sticky bucket load in flight, so the service is not used
+        /// after the instance is disposed and its state is not cleared under the installation. Called from the load
+        /// itself, through the service, it cannot wait for it, and the load installs nothing once it returns.
+        /// </summary>
+        private void StopInstallingRefreshes()
+        {
+            Task installing;
+
+            lock (_featuresLock)
+            {
+                _refreshesStopped = true;
+                _pendingRefresh = null;
+                installing = _installingPendingRefreshes ? _pendingRefreshesInstalled : null;
+            }
+
+            if (installing != null && t_installingRefreshesOf != this)
+            {
+                try
+                {
+                    installing.Wait();
+                }
+                catch (AggregateException)
+                {
+                    // The installation logs its own failures; disposing goes on regardless.
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether the sticky bucket assignments just loaded include every one the features need for the current
+        /// attributes.
+        /// </summary>
+        /// <remarks>Needs <see cref="_featuresLock"/> held.</remarks>
+        private bool AreLoadedFor(IList<string> loaded, IDictionary<string, Feature> features)
+        {
+            return loaded != null
+                && ExperimentUtilities.DeriveIdentifierAttributes(features, Experiments, Attributes ?? new JObject()).All(loaded.Contains);
+        }
+
+        /// <summary>
+        /// Loads the sticky bucket assignments after the attributes changed, for the features installed and for those
+        /// of a pushed refresh whose assignments are being loaded, possibly for the previous attributes.
+        /// </summary>
+        private void RefreshStickyBucketsForChangedAttributes()
+        {
+            FeatureRefresh installing;
+
+            lock (_featuresLock)
+            {
+                installing = _installingRefresh;
+            }
+
+            RefreshStickyBuckets();
+
+            if (installing != null)
+            {
+                RefreshStickyBuckets(installing.Features, Experiments);
             }
         }
 
@@ -324,13 +429,13 @@ namespace GrowthBook
             }
         }
 
-        private void InstallRefresh(FeatureRefresh refresh)
+        private bool TryInstallRefresh(FeatureRefresh refresh)
         {
             lock (_featuresLock)
             {
-                if (!IsWorthInstalling(refresh))
+                if (_refreshesStopped || !IsWorthInstalling(refresh))
                 {
-                    return;
+                    return false;
                 }
 
                 _installedRefreshVersion = refresh.Version;
@@ -339,8 +444,13 @@ namespace GrowthBook
                 // pushed reference directly would let one instance being disposed empty the map for all the
                 // others still using it.
                 Features = new Dictionary<string, Feature>(refresh.Features);
-            }
 
+                return true;
+            }
+        }
+
+        private void LogRefreshAdopted(FeatureRefresh refresh)
+        {
             _logger.LogDebug("Adopted '{FeatureCount}' refreshed feature(s) pushed from the repository", refresh.Features.Count);
         }
 
@@ -423,18 +533,19 @@ namespace GrowthBook
         /// </remarks>
         private void RefreshStickyBuckets() => RefreshStickyBuckets(Features, Experiments);
 
-        private void RefreshStickyBuckets(IDictionary<string, Feature> features, IList<Experiment> experiments)
+        /// <returns>The identifiers whose assignments the features need, now loaded; null if the service was not read.</returns>
+        private IList<string> RefreshStickyBuckets(IDictionary<string, Feature> features, IList<Experiment> experiments)
         {
             if (_stickyBucketService is null)
             {
-                return;
+                return null;
             }
 
             var identifiers = ExperimentUtilities.DeriveIdentifierAttributes(features, experiments, Attributes ?? new JObject()).ToList();
 
             if (identifiers.Count == 0)
             {
-                return;
+                return identifiers;
             }
 
             IDictionary<string, StickyAssignmentsDocument> stored;
@@ -447,12 +558,12 @@ namespace GrowthBook
             {
                 _logger.LogWarning(ex, "Could not load sticky bucket assignments, keeping the ones already held");
 
-                return;
+                return null;
             }
 
             if (stored is null)
             {
-                return;
+                return null;
             }
 
             lock (_stickyBucketAssignmentDocs)
@@ -477,6 +588,8 @@ namespace GrowthBook
                     _stickyBucketAssignmentDocs[identifier] = new StickyAssignmentsDocument(fromService.AttributeName, fromService.AttributeValue, assignments);
                 }
             }
+
+            return identifiers;
         }
 
         private void ApplyEncryptedFeatures(Context context)
@@ -548,6 +661,7 @@ namespace GrowthBook
             {
                 if (disposing)
                 {
+                    StopInstallingRefreshes();
                     Attributes = null;
                     Features.Clear();
                     ForcedVariations = null;
@@ -619,7 +733,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -649,7 +763,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -692,7 +806,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged {Count} additional attributes", additionalAttributes.Count);
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -720,7 +834,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged additional attributes from object");
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <inheritdoc />
