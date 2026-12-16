@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -216,6 +217,132 @@ public class RemoteEvaluationStickyBucketTests
                 "the load would hand back features whose sticky buckets are not loaded yet (it saw " + valueSeen + ")");
             changeReturnedEarly.Should().BeFalse("the change would hand back the same features while their sticky buckets are still loading");
             growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task AWaitingLoadIsNotHeldUpByTheStickyBucketsOfAnAnswerSinceReplaced()
+    {
+        var service = new GatedPerCallStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var older = growthBook.LoadFeaturesWithResult();
+            var replaced = growthBook.LoadFeaturesWithResult();
+            var newest = growthBook.LoadFeaturesWithResult();
+
+            answers[1].SetResult(Features());
+            service.WaitUntilEntered(1);
+            answers[0].SetResult(Features());
+            (await Task.WhenAny(older, Task.Delay(500))).Should().NotBe(older, "the load waits for the installed answer's sticky buckets");
+            service.Gate(1).Set();
+            answers[2].SetResult(Features());
+
+            var waiting = Task.WhenAll(older, newest);
+            var returned = await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(5))) == waiting;
+            var valueSeen = growthBook.GetFeatureValue("feature", -2);
+
+            service.Gate(0).Set();
+            var all = Task.WhenAll(replaced, waiting);
+            (await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(all, "every load ends once its sticky buckets are loaded");
+            await all;
+
+            returned.Should().BeTrue("the newest answer's sticky buckets are loaded, and the replaced answer's are no longer needed");
+            valueSeen.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task AnInstalledAnswerReturnsOnlyOnceTheStickyBucketsOfTheAnswerThatReplacedItAreLoaded()
+    {
+        var service = new GatedPerCallStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var replaced = growthBook.LoadFeaturesWithResult();
+            var newest = growthBook.LoadFeaturesWithResult();
+
+            answers[0].SetResult(Features());
+            service.WaitUntilEntered(1);
+            answers[1].SetResult(Features());
+            service.WaitUntilEntered(2);
+            service.Gate(0).Set();
+
+            var returnedEarly = await Task.WhenAny(replaced, Task.Delay(500)) == replaced;
+            var valueSeen = returnedEarly ? growthBook.GetFeatureValue("feature", -2) : (int?)null;
+
+            service.Gate(1).Set();
+            var all = Task.WhenAll(newest, replaced);
+            (await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(all, "both loads end once the newest answer's sticky buckets are loaded");
+            await all;
+
+            returnedEarly.Should().BeFalse(
+                "the load would hand back the newer answer's features before their sticky buckets are loaded (it saw " + valueSeen + ")");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task ALoadOvertakenByAChangeReturnsOnlyOnceTheStickyBucketsOfTheAnswerThatReplacedTheChangesAreLoaded()
+    {
+        var service = new GatedPerCallStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var overtaken = growthBook.LoadFeaturesWithResult();
+            var changing = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            var current = growthBook.LoadFeaturesWithResult();
+
+            answers[0].SetResult(Features());
+            answers[1].SetResult(Features());
+            service.WaitUntilEntered(1);
+            answers[2].SetResult(Features());
+            service.WaitUntilEntered(2);
+            service.Gate(0).Set();
+
+            var returnedEarly = await Task.WhenAny(overtaken, Task.Delay(500)) == overtaken;
+            var valueSeen = returnedEarly ? growthBook.GetFeatureValue("feature", -2) : (int?)null;
+
+            service.Gate(1).Set();
+            var all = Task.WhenAll(overtaken, changing, current);
+            (await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(all, "every load ends once the newest answer's sticky buckets are loaded");
+            await all;
+
+            returnedEarly.Should().BeFalse(
+                "the load would hand back the newer answer's features before their sticky buckets are loaded (it saw " + valueSeen + ")");
+            (await overtaken).Success.Should().BeTrue();
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    private sealed class GatedPerCallStickyBucketService : IStickyBucketService
+    {
+        private readonly ConcurrentDictionary<int, ManualResetEventSlim> _gates = new ConcurrentDictionary<int, ManualResetEventSlim>();
+        private int _calls;
+
+        public InMemoryStickyBucketService Inner { get; } = new InMemoryStickyBucketService();
+
+        public ManualResetEventSlim Gate(int call) => _gates.GetOrAdd(call, _ => new ManualResetEventSlim(false));
+
+        public void WaitUntilEntered(int calls) =>
+            SpinWait.SpinUntil(() => Volatile.Read(ref _calls) >= calls, TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        public StickyAssignmentsDocument GetAssignments(string attributeName, string attributeValue) => Inner.GetAssignments(attributeName, attributeValue);
+
+        public void SaveAssignments(StickyAssignmentsDocument document) => Inner.SaveAssignments(document);
+
+        public IDictionary<string, StickyAssignmentsDocument> GetAllAssignments(IEnumerable<string> attributes)
+        {
+            var call = Interlocked.Increment(ref _calls) - 1;
+            Gate(call).Wait(TimeSpan.FromSeconds(10));
+
+            return Inner.GetAllAssignments(attributes);
         }
     }
 

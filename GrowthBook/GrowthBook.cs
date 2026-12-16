@@ -1086,17 +1086,16 @@ namespace GrowthBook
         /// An answer asked for before the attributes or remote group IDs changed is for state the instance no longer has,
         /// whichever arrives first, and is superseded; so is such a request that fails, unless its caller cancelled it.
         /// Requests for the same state do not supersede one another: an answer arriving after a later one's is left out,
-        /// and the features its caller asked for are loaded all the same, once the later answer's sticky buckets are.
-        /// Installing an answer also ends the wait of the loads the latest change overtook, whatever that change's own
-        /// request still does.
+        /// and the features its caller asked for are loaded all the same, once the latest answer's sticky buckets are.
+        /// The latest answer installed also ends, once its sticky buckets are loaded, the wait of the loads the latest
+        /// change overtook, whatever that change's own request still does.
         /// </remarks>
         private async Task<RemoteEvaluationOutcome> EvaluateRemotelyAsync(RemoteEvaluation evaluation, GrowthBookRetrievalOptions options, CancellationToken? cancellationToken)
         {
             IDictionary<string, Feature> features;
             bool installed;
             TaskCompletionSource<RemoteEvaluationOutcome> stateChange = null;
-            TaskCompletionSource<bool> stickyBuckets = null;
-            Task installedStickyBuckets = null;
+            Task installedStickyBuckets;
 
             try
             {
@@ -1128,13 +1127,14 @@ namespace GrowthBook
                     _installedStateVersion = evaluation.StateVersion;
                     Features = features;
                     stateChange = _stateChangeEvaluation;
-                    stickyBuckets = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _installedStickyBuckets = stickyBuckets;
+
+                    if (_installedStickyBuckets?.Task.IsCompleted != false)
+                    {
+                        _installedStickyBuckets = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
                 }
-                else
-                {
-                    installedStickyBuckets = _installedStickyBuckets?.Task;
-                }
+
+                installedStickyBuckets = _installedStickyBuckets?.Task;
             }
 
             if (installed)
@@ -1145,11 +1145,14 @@ namespace GrowthBook
                 }
                 finally
                 {
-                    stickyBuckets.TrySetResult(true);
-                    stateChange?.TrySetResult(RemoteEvaluationOutcome.Installed);
+                    if (FinishStickyBucketsOfLatestInstall(evaluation.Number))
+                    {
+                        stateChange?.TrySetResult(RemoteEvaluationOutcome.Installed);
+                    }
                 }
             }
-            else if (installedStickyBuckets?.IsCompleted == false)
+
+            if (installedStickyBuckets?.IsCompleted == false)
             {
                 await WaitAsync(installedStickyBuckets, cancellationToken).ConfigureAwait(false);
             }
@@ -1195,6 +1198,26 @@ namespace GrowthBook
             }
 
             return RemoteEvaluationOutcome.Installed;
+        }
+
+        /// <summary>
+        /// Completes the loading of the installed features' sticky buckets if the evaluation is still the latest one
+        /// installed, and returns whether it was. Installs overlapping one another share that loading, so it ends with the
+        /// latest one's.
+        /// </summary>
+        private bool FinishStickyBucketsOfLatestInstall(long evaluationNumber)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                if (evaluationNumber != _installedRemoteEvaluation)
+                {
+                    return false;
+                }
+
+                _installedStickyBuckets.TrySetResult(true);
+
+                return true;
+            }
         }
 
         /// <summary>
