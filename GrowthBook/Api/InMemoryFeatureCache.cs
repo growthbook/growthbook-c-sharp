@@ -24,6 +24,7 @@ namespace GrowthBook.Api
         private readonly object _cacheLock = new object();
         private IDictionary<string, Feature> _cachedFeatures = new Dictionary<string, Feature>();
         private IDictionary<string, ContextualBanditDefinition> _cachedContextualBandits;
+        private IDictionary<string, InterleavingDefinition> _cachedInterleavings;
         private readonly int _cacheExpirationInSeconds;
         private readonly Func<DateTime> _utcNow;
         private DateTime _nextCacheExpiration;
@@ -89,6 +90,7 @@ namespace GrowthBook.Api
                 // so keeping the previous ones would pair these features with another payload's weights - exactly
                 // what storing the pair exists to prevent.
                 _cachedContextualBandits = null;
+                _cachedInterleavings = null;
                 _nextCacheExpiration = _utcNow().AddSeconds(_cacheExpirationInSeconds);
 
                 return Task.CompletedTask;
@@ -103,7 +105,10 @@ namespace GrowthBook.Api
                     new Dictionary<string, Feature>(_cachedFeatures),
                     _cachedContextualBandits is null
                         ? null
-                        : new Dictionary<string, ContextualBanditDefinition>(_cachedContextualBandits)));
+                        : new Dictionary<string, ContextualBanditDefinition>(_cachedContextualBandits),
+                    _cachedInterleavings is null
+                        ? null
+                        : new Dictionary<string, InterleavingDefinition>(_cachedInterleavings)));
             }
         }
 
@@ -115,6 +120,9 @@ namespace GrowthBook.Api
                 _cachedContextualBandits = payload.ContextualBandits is null
                     ? null
                     : new Dictionary<string, ContextualBanditDefinition>(payload.ContextualBandits);
+                _cachedInterleavings = payload.Interleavings is null
+                    ? null
+                    : new Dictionary<string, InterleavingDefinition>(payload.Interleavings);
                 _nextCacheExpiration = _utcNow().AddSeconds(_cacheExpirationInSeconds);
 
                 return Task.CompletedTask;

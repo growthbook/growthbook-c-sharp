@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 namespace GrowthBook
 {
     /// <summary>
-    /// Retrieves features together with the contextual bandit definitions they were published with.
+    /// Retrieves features together with the contextual bandit and interleaving definitions they were published with.
     /// </summary>
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBookFeatureRepository"/> on purpose. This library targets
