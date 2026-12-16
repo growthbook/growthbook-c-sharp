@@ -338,26 +338,136 @@ public class ContextualBanditPayloadTests
     [Fact]
     public async Task OverlappingLoadsLeaveTheFeaturesBesideTheirOwnWeights()
     {
-        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits);
+        // Each payload's leaf picks a different variation of its own rule, so the value and the bandit version
+        // together tell whose rules were evaluated against whose weights.
+        var payloadA = DistinctPayload("a", banditVersion: 7, leafWeights: "[ 1, 0 ]");
+        var payloadB = DistinctPayload("b", banditVersion: 8, leafWeights: "[ 0, 1 ]");
+        var a = ("a0", (int?)7);
+        var b = ("b1", (int?)8);
+
+        var pending = new Queue<TaskCompletionSource<FeaturePayload>>();
         var repository = Substitute.For<IGrowthBookFeatureRepository, IGrowthBookContextualBanditSource>();
 
         ((IGrowthBookContextualBanditSource)repository)
             .GetPayload(Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
-            .Returns(_ => Task.FromResult(new FeaturePayload(payload.Features, payload.ContextualBandits)));
+            .Returns(_ => pending.Dequeue().Task);
 
         using var growthBook = new GrowthBook(new Context(new { id = "1" }) { FeatureRepository = repository });
 
-        for (var round = 0; round < 2000; round++)
+        // Evaluations record assignments in a plain dictionary, so only one thread evaluates at a time.
+        (string, int?) Observe()
         {
-            using var start = new Barrier(2);
-
-            await Task.WhenAll(
-                Task.Run(() => { start.SignalAndWait(); growthBook.LoadFeatures().GetAwaiter().GetResult(); }),
-                Task.Run(() => { start.SignalAndWait(); growthBook.LoadFeatures().GetAwaiter().GetResult(); }));
-
-            growthBook.EvalFeature("bandit-feature").ExperimentResult.BanditVersion.Should().Be(7,
-                $"both loads delivered the bandit, so whichever finished last must leave its features beside its weights (round {round})");
+            var result = growthBook.EvalFeature("bandit-feature");
+            return (result.Value?.ToString(), result.ExperimentResult?.BanditVersion);
         }
+
+        (TaskCompletionSource<FeaturePayload>, Task, TaskCompletionSource<FeaturePayload>, Task) StartTwoLoads()
+        {
+            var older = new TaskCompletionSource<FeaturePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var newer = new TaskCompletionSource<FeaturePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Enqueue(older);
+            pending.Enqueue(newer);
+            var olderLoad = growthBook.LoadFeatures();
+            return (older, olderLoad, newer, growthBook.LoadFeatures());
+        }
+
+        var answered = new TaskCompletionSource<FeaturePayload>();
+        answered.SetResult(payloadA);
+        pending.Enqueue(answered);
+        await growthBook.LoadFeatures();
+        Observe().Should().Be(a);
+
+        var (older, olderLoad, newer, newerLoad) = StartTwoLoads();
+        older.SetResult(payloadB);
+        await olderLoad;
+        Observe().Should().Be(b, "the older request answered first");
+        newer.SetResult(payloadA);
+        await newerLoad;
+        Observe().Should().Be(a, "the newer request answered last");
+
+        (older, olderLoad, newer, newerLoad) = StartTwoLoads();
+        newer.SetResult(payloadB);
+        await newerLoad;
+        Observe().Should().Be(b, "the newer request answered first");
+        older.SetResult(payloadA);
+        await olderLoad;
+        new[] { a, b }.Should().Contain(Observe(), "either payload may stay published, but never half of each");
+
+        for (var round = 0; round < 50; round++)
+        {
+            (older, olderLoad, newer, newerLoad) = StartTwoLoads();
+            older.SetResult(round % 2 == 0 ? payloadA : payloadB);
+            newer.SetResult(round % 2 == 0 ? payloadB : payloadA);
+            await Task.WhenAll(olderLoad, newerLoad);
+            new[] { a, b }.Should().Contain(Observe(), $"two publications at once must leave one whole payload (round {round})");
+        }
+
+        // A reader evaluating throughout publications must only ever see a whole payload.
+        var reading = true;
+        var reads = 0;
+        var mixed = new List<(string, int?)>();
+        using var readerStarted = new ManualResetEventSlim();
+        var reader = new Thread(() =>
+        {
+            readerStarted.Set();
+
+            while (Volatile.Read(ref reading))
+            {
+                var seen = Observe();
+                reads++;
+
+                if (seen != a && seen != b)
+                {
+                    mixed.Add(seen);
+                }
+            }
+        });
+
+        reader.Start();
+        readerStarted.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        try
+        {
+            for (var round = 0; round < 100; round++)
+            {
+                (older, olderLoad, newer, newerLoad) = StartTwoLoads();
+                older.SetResult(payloadB);
+                await olderLoad;
+                newer.SetResult(payloadA);
+                await newerLoad;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref reading, false);
+            reader.Join();
+        }
+
+        reads.Should().BePositive();
+        mixed.Should().BeEmpty("an evaluation must never see one payload's rules beside the other's weights");
+    }
+
+    [Fact]
+    public void GetVariationsReturnsTheContextualVariationsOfABanditRule()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits);
+        var withBoth = new FeatureRule { Variations = new JArray("off", "on"), ContextualVariations = new JArray("control", "treatment") };
+        var ordinary = new FeatureRule { Variations = new JArray("off", "on") };
+
+        payload.Features["bandit-feature"].Rules[0].GetVariations<string[]>().Should().Equal("control", "treatment");
+        withBoth.GetVariations<string[]>().Should().Equal(new[] { "control", "treatment" }, "evaluation reads the contextual variations first");
+        ordinary.GetVariations<string[]>().Should().Equal("off", "on");
+    }
+
+    private static FeaturePayload DistinctPayload(string name, int banditVersion, string leafWeights)
+    {
+        var json = PayloadWithBandits
+            .Replace(@"""control"", ""treatment""", $@"""{name}0"", ""{name}1""")
+            .Replace(@"""banditVersion"": 7", $@"""banditVersion"": {banditVersion}")
+            .Replace(@"""weights"": [ 1, 0 ]", $@"""weights"": {leafWeights}");
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(json);
+
+        return new FeaturePayload(payload.Features, payload.ContextualBandits);
     }
 
     [Fact]

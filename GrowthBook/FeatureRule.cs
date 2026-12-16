@@ -143,13 +143,14 @@ namespace GrowthBook
         public JArray ContextualVariations { get; set; }
 
         /// <summary>
-        /// Returns the feature variations cast to the specified type.
+        /// Returns the feature variations cast to the specified type: the contextual bandit variations when present,
+        /// otherwise <see cref="Variations"/>.
         /// </summary>
         /// <typeparam name="T"></typeparam>
         /// <returns>The variations cast as the specified type.</returns>
         public T GetVariations<T>()
         {
-            return Variations.ToObject<T>();
+            return (ContextualVariations ?? Variations).ToObject<T>();
         }
     }
 }
