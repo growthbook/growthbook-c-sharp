@@ -52,6 +52,8 @@ namespace GrowthBook
         private long _remoteEvaluationsStarted;
         private long _installedRemoteEvaluation;
         private long _installedStateVersion;
+        private long _publishedStateVersion = -1;
+        private IDictionary<string, Feature> _unpublishedFeatures;
         private long _remoteEvaluationStateVersion;
         private TaskCompletionSource<RemoteEvaluationOutcome> _stateChangeEvaluation;
         private TaskCompletionSource<bool> _installedStickyBuckets;
@@ -171,6 +173,27 @@ namespace GrowthBook
         /// takes precedence, as when an assignment is saved. A service that cannot be read leaves them as they are.
         /// </remarks>
         private void RefreshStickyBuckets() => RefreshStickyBuckets(Features, Experiments);
+
+        /// <summary>
+        /// Loads the sticky bucket assignments after the attributes changed, for the features published and for those of
+        /// a remote answer still loading its sticky buckets before it is published, possibly for the previous attributes.
+        /// </summary>
+        private void RefreshStickyBucketsForChangedAttributes()
+        {
+            IDictionary<string, Feature> unpublished;
+
+            lock (_remoteEvaluationLock)
+            {
+                unpublished = _unpublishedFeatures;
+            }
+
+            RefreshStickyBuckets();
+
+            if (unpublished != null)
+            {
+                RefreshStickyBuckets(unpublished, Experiments);
+            }
+        }
 
         private void RefreshStickyBuckets(IDictionary<string, Feature> features, IList<Experiment> experiments)
         {
@@ -359,7 +382,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -388,7 +411,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -439,7 +462,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged {Count} additional attributes", additionalAttributes.Count);
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -466,7 +489,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged additional attributes from object");
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <inheritdoc />
@@ -1013,7 +1036,7 @@ namespace GrowthBook
         {
             if (TryGetCurrentStateStickyBuckets(out var stickyBuckets))
             {
-                await stickyBuckets.ConfigureAwait(false);
+                await WaitForStickyBucketsAsync(stickyBuckets, null).ConfigureAwait(false);
             }
         }
 
@@ -1080,7 +1103,9 @@ namespace GrowthBook
 
         /// <summary>
         /// Evaluates remotely, and installs the answer if the state it was asked for with is still current and no answer
-        /// to a later request is installed already.
+        /// to a later request is installed already. Its features are published only once their sticky buckets are loaded,
+        /// as the JavaScript SDK does, so no evaluation runs them without the user's stored assignments, and never if the
+        /// state changed meanwhile.
         /// </summary>
         /// <remarks>
         /// An answer asked for before the attributes or remote group IDs changed is for state the instance no longer has,
@@ -1125,7 +1150,7 @@ namespace GrowthBook
                 {
                     _installedRemoteEvaluation = evaluation.Number;
                     _installedStateVersion = evaluation.StateVersion;
-                    Features = features;
+                    _unpublishedFeatures = features;
                     stateChange = _stateChangeEvaluation;
 
                     if (_installedStickyBuckets?.Task.IsCompleted != false)
@@ -1141,23 +1166,20 @@ namespace GrowthBook
             {
                 try
                 {
-                    RefreshStickyBuckets();
+                    RefreshStickyBuckets(features, Experiments);
                 }
                 finally
                 {
-                    if (FinishStickyBucketsOfLatestInstall(evaluation.Number))
+                    if (FinishStickyBucketsOfLatestInstall(evaluation, features))
                     {
                         stateChange?.TrySetResult(RemoteEvaluationOutcome.Installed);
                     }
                 }
             }
 
-            if (installedStickyBuckets?.IsCompleted == false)
-            {
-                await WaitAsync(installedStickyBuckets, cancellationToken).ConfigureAwait(false);
-            }
+            await WaitForStickyBucketsAsync(installedStickyBuckets, cancellationToken).ConfigureAwait(false);
 
-            return RemoteEvaluationOutcome.Installed;
+            return IsPublishedFor(evaluation.StateVersion) ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
         }
 
         /// <summary>
@@ -1169,10 +1191,12 @@ namespace GrowthBook
         private async Task<RemoteEvaluationOutcome> WaitForStateChangeEvaluationAsync(CancellationToken? cancellationToken)
         {
             Task<RemoteEvaluationOutcome> evaluation;
+            long stateVersion;
 
             lock (_remoteEvaluationLock)
             {
                 evaluation = _stateChangeEvaluation?.Task ?? Task.FromResult(RemoteEvaluationOutcome.Installed);
+                stateVersion = _remoteEvaluationStateVersion;
             }
 
             await WaitAsync(evaluation, cancellationToken).ConfigureAwait(false);
@@ -1183,7 +1207,8 @@ namespace GrowthBook
             {
                 var outcome = await evaluation.ConfigureAwait(false);
 
-                if (outcome != RemoteEvaluationOutcome.NoFeatures || !TryGetCurrentStateStickyBuckets(out stickyBuckets))
+                if (outcome == RemoteEvaluationOutcome.Superseded
+                    || (outcome == RemoteEvaluationOutcome.NoFeatures && !TryGetCurrentStateStickyBuckets(out stickyBuckets)))
                 {
                     return outcome;
                 }
@@ -1192,26 +1217,67 @@ namespace GrowthBook
             {
             }
 
-            if (!stickyBuckets.IsCompleted)
-            {
-                await WaitAsync(stickyBuckets, cancellationToken).ConfigureAwait(false);
-            }
+            await WaitForStickyBucketsAsync(stickyBuckets ?? Task.CompletedTask, cancellationToken).ConfigureAwait(false);
 
-            return RemoteEvaluationOutcome.Installed;
+            return IsPublishedFor(stateVersion) ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
         }
 
         /// <summary>
-        /// Completes the loading of the installed features' sticky buckets if the evaluation is still the latest one
-        /// installed, and returns whether it was. Installs overlapping one another share that loading, so it ends with the
-        /// latest one's.
+        /// Whether the features published are for the state of the given version or a later one. Features installed for
+        /// a state that changed while their sticky buckets loaded never are.
         /// </summary>
-        private bool FinishStickyBucketsOfLatestInstall(long evaluationNumber)
+        private bool IsPublishedFor(long stateVersion)
         {
             lock (_remoteEvaluationLock)
             {
-                if (evaluationNumber != _installedRemoteEvaluation)
+                return _publishedStateVersion >= stateVersion;
+            }
+        }
+
+        /// <summary>
+        /// Waits for the loading of the installed features' sticky buckets, and then for that of an answer installed
+        /// since while it is still going, so no install's loading is still going when it last looks.
+        /// </summary>
+        internal async Task WaitForStickyBucketsAsync(Task stickyBuckets, CancellationToken? cancellationToken)
+        {
+            while (stickyBuckets != null)
+            {
+                if (!stickyBuckets.IsCompleted)
+                {
+                    await WaitAsync(stickyBuckets, cancellationToken).ConfigureAwait(false);
+                }
+
+                lock (_remoteEvaluationLock)
+                {
+                    var latest = _installedStickyBuckets?.Task;
+
+                    stickyBuckets = latest?.IsCompleted == false ? latest : null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Publishes the installed features and completes the loading of their sticky buckets if the evaluation is still
+        /// the latest one installed, and returns whether it was. Installs overlapping one another share that loading, so
+        /// it ends with the latest one's. Features whose state changed during the loading are stale: their sticky buckets
+        /// were loaded for the previous attributes, so they are not published.
+        /// </summary>
+        private bool FinishStickyBucketsOfLatestInstall(RemoteEvaluation evaluation, IDictionary<string, Feature> features)
+        {
+            lock (_remoteEvaluationLock)
+            {
+                if (evaluation.Number != _installedRemoteEvaluation)
                 {
                     return false;
+                }
+
+                _unpublishedFeatures = null;
+
+                // A change of state since has superseded the change this one would have ended.
+                if (evaluation.StateVersion == _remoteEvaluationStateVersion)
+                {
+                    Features = features;
+                    _publishedStateVersion = evaluation.StateVersion;
                 }
 
                 _installedStickyBuckets.TrySetResult(true);
@@ -1221,7 +1287,8 @@ namespace GrowthBook
         }
 
         /// <summary>
-        /// Whether features for the current state are installed, and if so, the loading of their sticky buckets.
+        /// Whether features for the current state are installed, published or still loading their sticky buckets before
+        /// they are, and if so, the loading of their sticky buckets.
         /// </summary>
         private bool TryGetCurrentStateStickyBuckets(out Task stickyBuckets)
         {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -14,7 +15,7 @@ namespace GrowthBook.Tests.CustomTests;
 
 /// <summary>
 /// A remote evaluation installs its features through the ordering that keeps an older answer from replacing a newer
-/// one, so the sticky bucket documents have to be loaded after that install, and only when it happened.
+/// one, and publishes them once their sticky bucket documents are loaded, only when that install happened.
 /// </summary>
 public class RemoteEvaluationStickyBucketTests
 {
@@ -31,6 +32,152 @@ public class RemoteEvaluationStickyBucketTests
 
             growthBook.GetFeatureValue("feature", -1).Should().Be(0,
                 "the user was assigned variation 0 before, and the weights alone would now give 1");
+        }
+    }
+
+    [Fact]
+    public async Task AnEvaluationWhileTheAnswersStickyBucketsLoadDoesNotRunItsFeatures()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            service.Gate.Reset();
+            var loading = growthBook.LoadFeaturesWithResult();
+            answers[0].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            var duringTheLoad = growthBook.GetFeatureValue("feature", -2);
+
+            service.Gate.Set();
+            await loading;
+
+            duringTheLoad.Should().Be(-2, "the answer's features without the user's stored assignment would bucket the user afresh");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+            service.Inner.GetAssignments("id", "user-1").Assignments["exp__0"].Should().Be("0", "the stored variation must not be saved over");
+        }
+    }
+
+    [Fact]
+    public async Task AnAnswerWhoseStateChangesWhileItsStickyBucketsLoadIsNotPublished()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            service.Gate.Reset();
+            var loading = growthBook.LoadFeaturesWithResult();
+            answers[0].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            var changing = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            service.Gate.Set();
+
+            var returnedEarly = await Task.WhenAny(loading, Task.Delay(300)) == loading;
+            var beforeTheChangesAnswer = growthBook.GetFeatureValue("feature", -2);
+
+            answers[1].SetResult(Features());
+            await changing;
+            (await loading).Success.Should().BeTrue();
+
+            returnedEarly.Should().BeFalse("the load's answer is for state the instance no longer has, so it waits for the change's");
+            beforeTheChangesAnswer.Should().Be(-2, "its sticky buckets were loaded for the previous state");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task ALoadWaitingForAnAnswerLeftUnpublishedWaitsForTheChangeThatLeftItSo()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            service.Gate.Reset();
+            var older = growthBook.LoadFeaturesWithResult();
+            var newer = growthBook.LoadFeaturesWithResult();
+            answers[1].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            answers[0].SetResult(Features());
+            (await Task.WhenAny(older, Task.Delay(300))).Should().NotBeSameAs(older, "the older answer waits for the newer one's");
+
+            var changing = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            service.Gate.Set();
+
+            var returnedEarly = await Task.WhenAny(older, Task.Delay(300)) == older;
+
+            answers[2].SetResult(Features());
+            await changing;
+            (await older).Success.Should().BeTrue();
+            (await newer).Success.Should().BeTrue();
+
+            returnedEarly.Should().BeFalse("nothing was published for the state the load asked for, so it waits for the change's answer");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task ALoadWhoseChangeFailedWaitsOnWhenTheAnswerItWaitedForIsLeftUnpublished()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            service.Gate.Reset();
+            var overtaken = growthBook.LoadFeaturesWithResult();
+            var firstChange = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            var current = growthBook.LoadFeaturesWithResult();
+
+            answers[0].SetResult(Features());
+            answers[2].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            answers[1].SetException(new InvalidOperationException("The change's own request failed"));
+            (await Task.WhenAny(overtaken, Task.Delay(300))).Should().NotBeSameAs(overtaken, "it waits for the current state's answer");
+
+            var secondChange = growthBook.SetRemoteGroupIds(new[] { "grp_2" });
+            service.Gate.Set();
+
+            var returnedEarly = await Task.WhenAny(overtaken, Task.Delay(300)) == overtaken;
+
+            answers[3].SetResult(Features());
+            await Task.WhenAll(firstChange, secondChange);
+            (await overtaken).Success.Should().BeTrue();
+            await current;
+
+            returnedEarly.Should().BeFalse("the answer it waited for was left unpublished by the second change, so it waits for that change's answer");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task AUserChangedWithoutANewEvaluationWhileTheAnswersStickyBucketsLoadGetsTheirOwnAssignments()
+    {
+        var service = new GatedPerCallStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-2", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service, cacheKeyAttributes: new[] { "country" });
+
+        using (growthBook)
+        {
+            var loading = growthBook.LoadFeaturesWithResult();
+            answers[0].SetResult(Features());
+            service.WaitUntilEntered(1);
+
+            service.Gate(1).Set();
+            growthBook.UpdateAttributes(new { id = "user-2", country = "nl" });
+            service.Gate(0).Set();
+            await loading;
+
+            answers.Should().HaveCount(1, "the attributes that key the evaluation did not change");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0,
+                "user-2 was assigned variation 0 before, and the answer's load was made for user-1, so the weights alone would give 1");
         }
     }
 
@@ -321,6 +468,73 @@ public class RemoteEvaluationStickyBucketTests
         }
     }
 
+    // A newer install can begin between one loading ending and its waiter resuming, a moment no test can schedule
+    // through the public API, so these put the wait into it directly.
+    private static TaskCompletionSource<bool> BeginLoading(GrowthBook growthBook)
+    {
+        var field = typeof(GrowthBook).GetField("_installedStickyBuckets", BindingFlags.NonPublic | BindingFlags.Instance);
+        field.Should().NotBeNull("the test stands in for an install through this field");
+
+        var loading = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        field.SetValue(growthBook, loading);
+
+        return loading;
+    }
+
+    [Fact]
+    public async Task AWaitWhoseLoadingEndsWhileANewerOneIsGoingWaitsForTheNewerOne()
+    {
+        var (growthBook, _) = Create(new InMemoryStickyBucketService());
+
+        using (growthBook)
+        {
+            var captured = BeginLoading(growthBook);
+            var waiting = growthBook.WaitForStickyBucketsAsync(captured.Task, null);
+            var newer = BeginLoading(growthBook);
+            captured.SetResult(true);
+
+            var returnedEarly = await Task.WhenAny(waiting, Task.Delay(300)) == waiting;
+            newer.SetResult(true);
+
+            returnedEarly.Should().BeFalse("the newer answer's features are installed, and their sticky buckets are still loading");
+            (await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(waiting);
+        }
+    }
+
+    [Fact]
+    public async Task AWaitWhoseLoadingHadAlreadyEndedGoesOnToANewerOne()
+    {
+        var (growthBook, _) = Create(new InMemoryStickyBucketService());
+
+        using (growthBook)
+        {
+            var newer = BeginLoading(growthBook);
+            var waiting = growthBook.WaitForStickyBucketsAsync(Task.CompletedTask, null);
+
+            waiting.IsCompleted.Should().BeFalse("an answer was installed after the loading it captured ended");
+            newer.SetResult(true);
+            (await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(waiting);
+        }
+    }
+
+    [Fact]
+    public async Task AWaitMovedOnToANewerLoadingCanStillBeCancelled()
+    {
+        var (growthBook, _) = Create(new InMemoryStickyBucketService());
+
+        using (growthBook)
+        using (var cancellation = new CancellationTokenSource())
+        {
+            BeginLoading(growthBook);
+            var waiting = growthBook.WaitForStickyBucketsAsync(Task.CompletedTask, cancellation.Token);
+            waiting.IsCompleted.Should().BeFalse();
+
+            cancellation.Cancel();
+
+            await waiting.Invoking(x => x.WaitAsync(TimeSpan.FromSeconds(5))).Should().ThrowAsync<OperationCanceledException>();
+        }
+    }
+
     private sealed class GatedPerCallStickyBucketService : IStickyBucketService
     {
         private readonly ConcurrentDictionary<int, ManualResetEventSlim> _gates = new ConcurrentDictionary<int, ManualResetEventSlim>();
@@ -393,7 +607,7 @@ public class RemoteEvaluationStickyBucketTests
         return service;
     }
 
-    private static (GrowthBook GrowthBook, List<TaskCompletionSource<IDictionary<string, Feature>>> Answers) Create(IStickyBucketService service)
+    private static (GrowthBook GrowthBook, List<TaskCompletionSource<IDictionary<string, Feature>>> Answers) Create(IStickyBucketService service, string[] cacheKeyAttributes = null)
     {
         var answers = new List<TaskCompletionSource<IDictionary<string, Feature>>>();
         var repository = Substitute.For<IGrowthBookFeatureRepository>();
@@ -412,7 +626,8 @@ public class RemoteEvaluationStickyBucketTests
             RemoteEval = true,
             ClientKey = "sdk-test",
             ApiHost = "https://api.example.com",
-            Attributes = new JObject { ["id"] = "user-1" },
+            Attributes = new JObject { ["id"] = "user-1", ["country"] = "nl" },
+            CacheKeyAttributes = cacheKeyAttributes,
             StickyBucketService = service,
             FeatureRepository = repository,
             LoggerFactory = NullLoggerFactory.Instance
