@@ -259,13 +259,16 @@ namespace GrowthBook
 
         /// <summary>
         /// Loads the sticky bucket assignments of the newest pending refresh and then installs it, until none is
-        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load at most, not one
-        /// each. A refresh overtaken during its load is not installed: the newer one is, at once if the assignments
-        /// just loaded cover it.
+        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load, not one each.
+        /// A refresh overtaken during its load is not installed, and the newer one is loaded for, so that assignments
+        /// saved meanwhile reach it. Overtaken again, the newest is installed on that load, unless the load brought
+        /// assignments but not all it needs, so refreshes arriving faster than the service answers, or while it fails,
+        /// cannot postpone installing indefinitely.
         /// </summary>
         private void InstallPendingRefreshes()
         {
             var drained = false;
+            var loadedAfterOvertaken = false;
             var outerInstallation = t_installingRefreshesOf;
             t_installingRefreshesOf = this;
 
@@ -317,8 +320,10 @@ namespace GrowthBook
                             // The cache already serves a refresh that arrived during the load.
                             if (_pendingRefresh?.Version > refresh.Version)
                             {
-                                if (!AreLoadedFor(loaded, _pendingRefresh.Features))
+                                if (!loadedAfterOvertaken || (loaded != null && !AreLoadedFor(loaded, _pendingRefresh.Features)))
                                 {
+                                    loadedAfterOvertaken = true;
+
                                     continue;
                                 }
 
@@ -326,6 +331,7 @@ namespace GrowthBook
                                 _pendingRefresh = null;
                             }
 
+                            loadedAfterOvertaken = false;
                             installed = TryInstallRefresh(refresh);
                         }
                     }
@@ -396,8 +402,7 @@ namespace GrowthBook
         /// <remarks>Needs <see cref="_featuresLock"/> held.</remarks>
         private bool AreLoadedFor(IList<string> loaded, IDictionary<string, Feature> features)
         {
-            return loaded != null
-                && ExperimentUtilities.DeriveIdentifierAttributes(features, Experiments, Attributes ?? new JObject()).All(loaded.Contains);
+            return ExperimentUtilities.DeriveIdentifierAttributes(features, Experiments, Attributes ?? new JObject()).All(loaded.Contains);
         }
 
         /// <summary>
