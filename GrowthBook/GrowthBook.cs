@@ -1179,7 +1179,7 @@ namespace GrowthBook
 
             await WaitForStickyBucketsAsync(installedStickyBuckets, cancellationToken).ConfigureAwait(false);
 
-            return IsPublishedFor(evaluation.StateVersion) ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
+            return IsCurrentStatePublished() ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
         }
 
         /// <summary>
@@ -1191,12 +1191,10 @@ namespace GrowthBook
         private async Task<RemoteEvaluationOutcome> WaitForStateChangeEvaluationAsync(CancellationToken? cancellationToken)
         {
             Task<RemoteEvaluationOutcome> evaluation;
-            long stateVersion;
 
             lock (_remoteEvaluationLock)
             {
                 evaluation = _stateChangeEvaluation?.Task ?? Task.FromResult(RemoteEvaluationOutcome.Installed);
-                stateVersion = _remoteEvaluationStateVersion;
             }
 
             await WaitAsync(evaluation, cancellationToken).ConfigureAwait(false);
@@ -1219,18 +1217,18 @@ namespace GrowthBook
 
             await WaitForStickyBucketsAsync(stickyBuckets ?? Task.CompletedTask, cancellationToken).ConfigureAwait(false);
 
-            return IsPublishedFor(stateVersion) ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
+            return IsCurrentStatePublished() ? RemoteEvaluationOutcome.Installed : RemoteEvaluationOutcome.Superseded;
         }
 
         /// <summary>
-        /// Whether the features published are for the state of the given version or a later one. Features installed for
-        /// a state that changed while their sticky buckets loaded never are.
+        /// Whether the features published are for the current state. Features installed for a state that changed while
+        /// their sticky buckets loaded never are, and those published earlier for that state are no longer.
         /// </summary>
-        private bool IsPublishedFor(long stateVersion)
+        private bool IsCurrentStatePublished()
         {
             lock (_remoteEvaluationLock)
             {
-                return _publishedStateVersion >= stateVersion;
+                return _publishedStateVersion == _remoteEvaluationStateVersion;
             }
         }
 

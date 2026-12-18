@@ -91,6 +91,39 @@ public class RemoteEvaluationStickyBucketTests
     }
 
     [Fact]
+    public async Task AnAnswerWhoseStateChangesWhileItsStickyBucketsLoadWaitsForTheChangeEvenWithAnEarlierAnswerForItsStatePublished()
+    {
+        var service = new GatedStickyBucketService();
+        service.Inner.SaveAssignments(new StickyAssignmentsDocument("id", "user-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+        var (growthBook, answers) = Create(service);
+
+        using (growthBook)
+        {
+            var first = growthBook.LoadFeaturesWithResult();
+            answers[0].SetResult(Features());
+            (await first).Success.Should().BeTrue();
+
+            service.Entered.Reset();
+            service.Gate.Reset();
+            var loading = growthBook.LoadFeaturesWithResult();
+            answers[1].SetResult(Features());
+            service.Entered.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            var changing = growthBook.SetRemoteGroupIds(new[] { "grp_1" });
+            service.Gate.Set();
+
+            var returnedEarly = await Task.WhenAny(loading, Task.Delay(300)) == loading;
+
+            answers[2].SetResult(Features());
+            await changing;
+            (await loading).Success.Should().BeTrue();
+
+            returnedEarly.Should().BeFalse("what is published is for state the instance no longer has, so the load waits for the change's answer");
+            growthBook.GetFeatureValue("feature", -2).Should().Be(0);
+        }
+    }
+
+    [Fact]
     public async Task ALoadWaitingForAnAnswerLeftUnpublishedWaitsForTheChangeThatLeftItSo()
     {
         var service = new GatedStickyBucketService();
