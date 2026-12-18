@@ -567,4 +567,119 @@ public class SSELifecycleTests
         statusWhileDown.Should().NotBe(SSEConnectionStatus.Failed,
             "because a connection that is down is Reconnecting; Failed was a terminal state nothing could leave");
     }
+
+    /// <summary>
+    /// Stays open and idle after headers are returned, completing a pending read only when
+    /// the read's cancellation token fires or the stream is disposed.
+    /// </summary>
+    private sealed class IdleSseStream : Stream
+    {
+        private readonly TaskCompletionSource<int> _disposed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var cancelTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = cancellationToken.Register(() => cancelTcs.TrySetCanceled(cancellationToken));
+
+            var completed = await Task.WhenAny(_disposed.Task, cancelTcs.Task).ConfigureAwait(false);
+            return await completed.ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _disposed.TrySetException(new ObjectDisposedException(nameof(IdleSseStream)));
+            }
+
+            base.Dispose(disposing);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class IdleSseHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new IdleSseStream())
+            });
+        }
+    }
+
+    [Fact]
+    public async Task DisconnectStopsConnectAsyncWhileStreamIsIdle()
+    {
+        using var client = CreateClient(new IdleSseHandler());
+        var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errors = new List<Exception>();
+
+        client.ConnectionStatusChanged += status =>
+        {
+            if (status == SSEConnectionStatus.Connected)
+            {
+                connected.TrySetResult(true);
+            }
+        };
+        client.ConnectionError += ex => errors.Add(ex);
+
+        var connectTask = client.ConnectAsync(CancellationToken.None);
+
+        (await Task.WhenAny(connected.Task, Task.Delay(TimeSpan.FromSeconds(5)))).Should().Be(connected.Task,
+            "because the SSE client should reach Connected before Disconnect is called");
+
+        client.Disconnect();
+
+        var finished = await Task.WhenAny(connectTask, Task.Delay(TimeSpan.FromSeconds(2)));
+        finished.Should().Be(connectTask, "because Disconnect() must interrupt an idle stream read instead of hanging");
+
+        await connectTask;
+
+        client.ConnectionStatus.Should().Be(SSEConnectionStatus.Disconnected);
+        errors.Should().BeEmpty("because a clean Disconnect() must not surface a connection error");
+    }
+
+    [Fact]
+    public async Task CancellingTokenStopsConnectAsyncWhileStreamIsIdle()
+    {
+        using var client = CreateClient(new IdleSseHandler());
+        using var cancellation = new CancellationTokenSource();
+        var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errors = new List<Exception>();
+
+        client.ConnectionStatusChanged += status =>
+        {
+            if (status == SSEConnectionStatus.Connected)
+            {
+                connected.TrySetResult(true);
+            }
+        };
+        client.ConnectionError += ex => errors.Add(ex);
+
+        var connectTask = client.ConnectAsync(cancellation.Token);
+
+        (await Task.WhenAny(connected.Task, Task.Delay(TimeSpan.FromSeconds(5)))).Should().Be(connected.Task,
+            "because the SSE client should reach Connected before cancellation");
+
+        cancellation.Cancel();
+
+        var finished = await Task.WhenAny(connectTask, Task.Delay(TimeSpan.FromSeconds(2)));
+        finished.Should().Be(connectTask, "because cancelling the token must interrupt an idle stream read instead of hanging");
+
+        await connectTask;
+
+        client.ConnectionStatus.Should().Be(SSEConnectionStatus.Disconnected);
+        errors.Should().BeEmpty("because cancelling the connection must not surface a connection error");
+    }
 }
