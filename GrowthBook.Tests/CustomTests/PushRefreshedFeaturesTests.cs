@@ -354,6 +354,77 @@ public class PushRefreshedFeaturesTests
     }
 
     [Fact]
+    public void DisposingDoesNotWaitIndefinitelyForAStalledStickyBucketService()
+    {
+        var repository = new ControllableRepository();
+        using var gate = new ManualResetEventSlim(false);
+        var calls = 0;
+        var stickyBuckets = Substitute.For<global::GrowthBook.Services.IStickyBucketService>();
+        var warnings = new WarningsProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder => builder.AddProvider(warnings));
+
+        stickyBuckets.GetAllAssignments(Arg.Any<IEnumerable<string>>()).Returns(_ =>
+        {
+            Interlocked.Increment(ref calls);
+            gate.Wait(TimeSpan.FromSeconds(10));
+
+            return new Dictionary<string, StickyAssignmentsDocument>();
+        });
+
+        var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            FeatureRepository = repository,
+            StickyBucketService = stickyBuckets,
+            LoggerFactory = loggerFactory
+        });
+        growthBook.RefreshesStopTimeout = TimeSpan.FromMilliseconds(200);
+
+        try
+        {
+            repository.Push(1, ExperimentFeatures(false));
+            SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            repository.Push(2, ExperimentFeatures(true));
+
+            var disposing = new Thread(() => growthBook.Dispose());
+            disposing.Start();
+
+            disposing.Join(TimeSpan.FromSeconds(3)).Should().BeTrue("the service is waited for only up to the timeout");
+            warnings.Messages.Should().Contain(message => message.Contains("sticky bucket service"));
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        SpinWait.SpinUntil(() => Volatile.Read(ref calls) > 1, TimeSpan.FromMilliseconds(500));
+        calls.Should().Be(1, "the load still running when the instance was disposed installs nothing and loads no more");
+    }
+
+    private sealed class WarningsProvider : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                Messages.Enqueue(formatter(state, exception));
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Fact]
     public void AnAssignmentSavedWhileARefreshWasOvertakenReachesTheNewerOne()
     {
         var repository = new ControllableRepository();

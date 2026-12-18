@@ -54,6 +54,8 @@ namespace GrowthBook
 
         [ThreadStatic]
         private static GrowthBook t_installingRefreshesOf;
+
+        internal TimeSpan RefreshesStopTimeout { get; set; } = TimeSpan.FromSeconds(5);
         private Task _pendingRefreshesInstalled = Task.CompletedTask;
         private long _remoteEvaluationSequence;
         private long _publishedRemoteEvaluation;
@@ -369,7 +371,9 @@ namespace GrowthBook
         /// <summary>
         /// Stops installing pushed refreshes and waits for a sticky bucket load in flight, so the service is not used
         /// after the instance is disposed and its state is not cleared under the installation. Called from the load
-        /// itself, through the service, it cannot wait for it, and the load installs nothing once it returns.
+        /// itself, through the service, it cannot wait for it, and the load installs nothing once it returns. A load
+        /// that outlasts <see cref="RefreshesStopTimeout"/> is not waited for any longer, so a stalled service cannot
+        /// hold up disposing indefinitely; it is logged, and the load still installs nothing once it returns.
         /// </summary>
         private void StopInstallingRefreshes()
         {
@@ -386,7 +390,10 @@ namespace GrowthBook
             {
                 try
                 {
-                    installing.Wait();
+                    if (!installing.Wait(RefreshesStopTimeout))
+                    {
+                        _logger.LogWarning("Disposing without waiting any longer for a sticky bucket service call still running after {Timeout}", RefreshesStopTimeout);
+                    }
                 }
                 catch (AggregateException)
                 {
