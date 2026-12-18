@@ -41,8 +41,8 @@ namespace GrowthBook.Evaluation
         public Action<string, FeatureResult> OnFeatureUsage { get; set; }
 
         /// <summary>
-        /// The value last reported to the feature usage callbacks for each feature, so an unchanged value is not reported
-        /// again. Left null, <see cref="MultiUser.GrowthBookClient"/> deduplicates within a single call only. Supply a
+        /// The value last seen for each feature, reported to the feature usage callbacks if any were set, so an unchanged
+        /// value is not reported again. Left null, <see cref="MultiUser.GrowthBookClient"/> deduplicates within a single call only. Supply a
         /// dictionary - and keep it for as long as the request lives - to deduplicate across every evaluation it makes.
         /// </summary>
         public IDictionary<string, string> TrackedFeatureUsage { get; set; }

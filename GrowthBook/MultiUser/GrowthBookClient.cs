@@ -303,12 +303,10 @@ namespace GrowthBook.MultiUser
                 ForcedVariations = userContext?.ForcedVariations,
                 TrackingCallback = userContext?.TrackingCallback,
                 OnFeatureUsage = userContext?.OnFeatureUsage,
-                TrackedFeatureUsage = userContext?.TrackedFeatureUsage ?? new Dictionary<string, string>(),
+                TrackedFeatureUsage = userContext?.TrackedFeatureUsage ?? (_options.OnFeatureUsage != null || userContext?.OnFeatureUsage != null ? new Dictionary<string, string>() : null),
                 StickyBucketService = stickyBucketService,
                 Url = userContext?.Url,
                 StickyBucketAssignmentDocs = stickyBucketDocs ?? new Dictionary<string, StickyAssignmentsDocument>(),
-                // Without a set carried by the caller, one evaluation's exposures are still deduplicated among
-                // themselves - a feature that reaches the same experiment through several rules reports it once.
                 TrackedExperiments = userContext?.TrackedExperiments ?? new HashSet<string>()
             };
 

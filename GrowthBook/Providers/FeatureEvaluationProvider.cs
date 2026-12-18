@@ -241,25 +241,21 @@ namespace GrowthBook.Providers
         }
 
         /// <summary>
-        /// Tells the feature usage callbacks a feature's value, unless it is the value last reported for that feature.
-        /// Each callback is guarded separately, so a throwing one changes neither the result nor the others.
+        /// Tells the feature usage callbacks a feature's value, unless it is the value last seen for that feature. As in
+        /// the JavaScript SDK, a value is recorded as seen even while no callback is set. Each callback is guarded
+        /// separately, so a throwing one changes neither the result nor the others.
         /// </summary>
         private void ReportFeatureUsage(string featureId, FeatureResult result, EvaluationContext context)
         {
-            var global = context.Global.OnFeatureUsage;
-            var perUser = context.User.OnFeatureUsage;
-
-            if (global is null && perUser is null)
-            {
-                return;
-            }
-
             var tracked = context.User.TrackedFeatureUsage;
 
-            if (tracked != null && !ClaimFeatureUsage(tracked, featureId, (result.Value ?? JValue.CreateNull()).ToString(Formatting.None)))
+            if (tracked != null && !ClaimFeatureUsage(tracked, featureId, SerializeUsedValue(result.Value)))
             {
                 return;
             }
+
+            var global = context.Global.OnFeatureUsage;
+            var perUser = context.User.OnFeatureUsage;
 
             if (global != null)
             {
@@ -284,6 +280,52 @@ namespace GrowthBook.Providers
                     _logger.LogError(ex, "The per-request feature usage callback threw for feature '{FeatureId}'", featureId);
                 }
             }
+        }
+
+        /// <summary>
+        /// Serializes a value as <c>JSON.stringify</c> does, which the JavaScript SDK compares values by, so a number
+        /// written as <c>1</c> in one place and <c>1.0</c> in another is the same value.
+        /// </summary>
+        private static string SerializeUsedValue(JToken value)
+        {
+            if (value is null)
+            {
+                return "null";
+            }
+
+            if (value is JValue plain && !IsIntegralFloat(plain))
+            {
+                return plain.ToString(Formatting.None);
+            }
+
+            if (!IntegralFloats(value).Any())
+            {
+                return value.ToString(Formatting.None);
+            }
+
+            var copy = value.DeepClone();
+
+            foreach (var number in IntegralFloats(copy).ToList())
+            {
+                number.Value = (long)Convert.ToDouble(number.Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return copy.ToString(Formatting.None);
+        }
+
+        private static IEnumerable<JValue> IntegralFloats(JToken value) =>
+            (value is JContainer container ? container.DescendantsAndSelf() : new[] { value }).OfType<JValue>().Where(IsIntegralFloat);
+
+        private static bool IsIntegralFloat(JValue value)
+        {
+            if (value.Type != JTokenType.Float)
+            {
+                return false;
+            }
+
+            var number = Convert.ToDouble(value.Value, System.Globalization.CultureInfo.InvariantCulture);
+
+            return Math.Floor(number) == number && Math.Abs(number) < 9e18;
         }
 
         /// <summary>

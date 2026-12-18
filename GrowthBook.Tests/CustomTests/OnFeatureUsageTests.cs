@@ -74,6 +74,34 @@ public class OnFeatureUsageTests : UnitTest
         usages[1].Result.On.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("1", "1.0", 1)]
+    [InlineData("{\"limit\":2}", "{\"limit\":2.0}", 1)]
+    [InlineData("[3,{\"n\":4}]", "[3.0,{\"n\":4.0}]", 1)]
+    [InlineData("1", "1.5", 2)]
+    [InlineData("1000000000000000", "1e15", 1)]
+    public void OnFeatureUsageComparesNumbersAsTheJavaScriptSdkSerializesThem(string first, string second, int expectedReports)
+    {
+        const string FeatureName = "checkout-limit";
+
+        var usages = new List<RecordedUsage>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = new Dictionary<string, Feature>
+            {
+                [FeatureName] = new Feature { DefaultValue = JToken.Parse(first) }
+            },
+            OnFeatureUsage = (key, result) => usages.Add(new RecordedUsage { Key = key, Result = result })
+        });
+
+        growthBook.EvalFeature(FeatureName);
+        growthBook.Features[FeatureName] = new Feature { DefaultValue = JToken.Parse(second) };
+        growthBook.EvalFeature(FeatureName);
+
+        usages.Should().HaveCount(expectedReports, "JSON.stringify writes an integral number the same whether it was written with a fraction or not");
+    }
+
     [Fact]
     public void OnFeatureUsageReceivesTheCorrectSourceAndValuePerEvaluationPath()
     {

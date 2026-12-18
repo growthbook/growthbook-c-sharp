@@ -86,6 +86,28 @@ public class SetFeatureUsageCallbackTests : UnitTest
         usages.Should().ContainSingle().Which.On.Should().BeTrue("a changed value is new usage");
     }
 
+    /// <summary>
+    /// As in the JavaScript SDK, a value is recorded as seen even while no callback is set, so a callback set later hears
+    /// about a feature once its value changes.
+    /// </summary>
+    [Fact]
+    public void AValueEvaluatedBeforeAnyCallbackWasSetIsNotReportedToALaterOne()
+    {
+        var usages = new List<FeatureResult>();
+
+        using var growthBook = new GrowthBook(new Context { Features = Features(false) });
+
+        growthBook.EvalFeature(FeatureName);
+        growthBook.SetFeatureUsageCallback((_, result) => usages.Add(result));
+
+        growthBook.EvalFeature(FeatureName);
+        usages.Should().BeEmpty("the value was seen before the callback was set");
+
+        growthBook.Features = Features(true);
+        growthBook.EvalFeature(FeatureName);
+        usages.Should().ContainSingle().Which.On.Should().BeTrue("a changed value is new usage");
+    }
+
     [Fact]
     public void ACallbackSetAfterConstructionIsUsedWhenNoneWasGiven()
     {

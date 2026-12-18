@@ -203,8 +203,8 @@ namespace GrowthBook
 
         /// <summary>
         /// Replaces the callback told a feature's value when it is first seen or changes, as <c>setFeatureUsageCallback</c>
-        /// in the JavaScript SDK. Null stops reporting. Values already reported stay recorded, so the new callback hears
-        /// about a feature once its value changes.
+        /// in the JavaScript SDK. Null stops reporting. Values already evaluated stay recorded, also those evaluated while no
+        /// callback was set, so the new callback hears about a feature once its value changes.
         /// </summary>
         public void SetFeatureUsageCallback(Action<string, FeatureResult> callback)
         {
