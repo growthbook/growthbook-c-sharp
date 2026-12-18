@@ -29,7 +29,10 @@ namespace GrowthBook.Utilities
                 return null;
             }
 
-            var res = new Uri(url);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var res))
+            {
+                return null;
+            }
 
             if (res.Query.IsNullOrWhitespace())
             {
