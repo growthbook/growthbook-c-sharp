@@ -234,6 +234,8 @@ context.StickyBucketService = new StickyBucketService();
 
 or pass it during initialization
 
+When a shared feature repository pushes refreshed features into live instances, each instance loads the assignments for them on a background thread before it serves them, so the service has to be safe to call from more than one thread at once.
+
 Sticky bucketing ensures that users see the same experiment variant, even when user session, user login status, or experiment parameters change. See the [Sticky Bucketing docs](/app/sticky-bucketing) for more information. If your organization and experiment supports sticky bucketing, you must implement an instance of the `StickyBucketService` to use Sticky Bucketing. For simple bucket persistence using the browser's LocalStorage (can be polyfilled for other environments).
 
 ---
