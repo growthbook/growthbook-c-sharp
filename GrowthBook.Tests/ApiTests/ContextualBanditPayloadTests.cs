@@ -257,6 +257,35 @@ public class ContextualBanditPayloadTests
         experiment.ContextualBandit.Should().BeSameAs(bandit);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnExperimentPassedToRunReportsTheWeightsItWasBucketedWith(bool experimentHasWeights)
+    {
+        ExperimentResult tracked = null;
+        var experiment = new Experiment
+        {
+            Key = "bandit-exp",
+            Variations = new JArray("control", "treatment"),
+            HashAttribute = "id",
+            Weights = experimentHasWeights ? new List<double> { 0, 1 } : null,
+            ContextualBandit = new ContextualBandit { LeafId = 3, VariationWeights = new List<double> { 0.5, 0.5 }, BanditVersion = 7 }
+        };
+
+        using var growthBook = new GrowthBook(new Context(new { id = "1" })
+        {
+            TrackingCallback = (_, result) => tracked = result,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        var result = growthBook.Run(experiment);
+
+        var expected = experimentHasWeights ? new List<double> { 0, 1 } : new List<double> { 0.5, 0.5 };
+        result.VariationWeights.Should().Equal(expected, "the JavaScript SDK reports the experiment's weights, falling back to the bandit's");
+        tracked.VariationWeights.Should().Equal(expected);
+        result.LeafId.Should().Be(3);
+    }
+
     /// <summary>
     /// A leaf that can't be evaluated abandons the whole selection instead of letting a later leaf win, so the user
     /// falls back to the rule's own weights.

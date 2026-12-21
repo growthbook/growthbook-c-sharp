@@ -309,7 +309,9 @@ namespace GrowthBook.Providers
         }
 
         /// <summary>
-        /// Records which bandit leaf an exposure was bucketed on, so that tracking carries it.
+        /// Records which bandit leaf an exposure was bucketed on, so that tracking carries it. The weights reported are
+        /// the experiment's, which bucketed the user, as in the JavaScript SDK; the bandit's own apply only when the
+        /// experiment has none.
         /// </summary>
         /// <remarks>
         /// A variation restored from a sticky bucket was not chosen by the leaf selected now, and the leaf that did
@@ -344,7 +346,7 @@ namespace GrowthBook.Providers
             }
 
             result.LeafId = bandit.LeafId;
-            result.VariationWeights = bandit.VariationWeights;
+            result.VariationWeights = experiment.Weights ?? bandit.VariationWeights;
             result.BanditVersion = bandit.BanditVersion;
         }
 
