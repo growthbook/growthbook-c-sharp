@@ -388,16 +388,28 @@ namespace GrowthBook
 
             if (installing != null && t_installingRefreshesOf != this)
             {
+                bool finished;
+
                 try
                 {
-                    if (!installing.Wait(RefreshesStopTimeout))
-                    {
-                        _logger.LogWarning("Disposing without waiting any longer for a sticky bucket service call still running after {Timeout}", RefreshesStopTimeout);
-                    }
+                    finished = installing.Wait(RefreshesStopTimeout);
                 }
                 catch (AggregateException)
                 {
                     // The installation logs its own failures; disposing goes on regardless.
+                    finished = true;
+                }
+
+                if (!finished)
+                {
+                    try
+                    {
+                        _logger.LogWarning("Disposing without waiting any longer for a sticky bucket service call still running after {Timeout}", RefreshesStopTimeout);
+                    }
+                    catch (Exception)
+                    {
+                        // A failing logger must not keep the rest of the instance from being disposed.
+                    }
                 }
             }
         }

@@ -401,6 +401,96 @@ public class PushRefreshedFeaturesTests
         calls.Should().Be(1, "the load still running when the instance was disposed installs nothing and loads no more");
     }
 
+    [Fact]
+    public void ALoggerFailingOnTheDisposalTimeoutWarningDoesNotStopDisposing()
+    {
+        var repository = new ControllableRepository();
+        using var gate = new ManualResetEventSlim(false);
+        var calls = 0;
+        var stickyBuckets = Substitute.For<global::GrowthBook.Services.IStickyBucketService>();
+        var loggerFactory = new ThrowingOnWarningsLoggerFactory();
+
+        stickyBuckets.GetAllAssignments(Arg.Any<IEnumerable<string>>()).Returns(_ =>
+        {
+            Interlocked.Increment(ref calls);
+            gate.Wait(TimeSpan.FromSeconds(10));
+
+            return new Dictionary<string, StickyAssignmentsDocument>();
+        });
+
+        var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            FeatureRepository = repository,
+            StickyBucketService = stickyBuckets,
+            LoggerFactory = loggerFactory
+        });
+        growthBook.RefreshesStopTimeout = TimeSpan.FromMilliseconds(200);
+
+        try
+        {
+            repository.Push(1, ExperimentFeatures(true));
+            SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            Exception thrown = null;
+            var disposing = new Thread(() =>
+            {
+                try
+                {
+                    growthBook.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    thrown = ex;
+                }
+            });
+            disposing.Start();
+
+            disposing.Join(TimeSpan.FromSeconds(3)).Should().BeTrue();
+            loggerFactory.WarningsAttempted.Should().BeGreaterThan(0, "the disposal timed out and tried to warn");
+            thrown.Should().BeNull("a failing logger must not abort disposing");
+            repository.Subscribers.Should().Be(0, "the instance still unsubscribes from the repository");
+        }
+        finally
+        {
+            gate.Set();
+        }
+    }
+
+    /// <summary>
+    /// A logger factory of the application's own, not Microsoft.Extensions.Logging's, which would wrap the failure in an
+    /// <see cref="AggregateException"/>.
+    /// </summary>
+    private sealed class ThrowingOnWarningsLoggerFactory : Microsoft.Extensions.Logging.ILoggerFactory, Microsoft.Extensions.Logging.ILogger
+    {
+        private int _warningsAttempted;
+
+        public int WarningsAttempted => Volatile.Read(ref _warningsAttempted);
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                Interlocked.Increment(ref _warningsAttempted);
+                throw new InvalidOperationException("logging sink down");
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class WarningsProvider : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger
     {
         public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -1208,6 +1298,18 @@ public class PushRefreshedFeaturesTests
         public IDictionary<string, Feature> Result { get; set; }
 
         public bool WaitUntilFetching() => _entered.Wait(TimeSpan.FromSeconds(5));
+
+        public int Subscribers
+        {
+            get
+            {
+                lock (_handlers)
+                {
+                    return _handlers.Count;
+                }
+            }
+        }
+
         public void FinishFetch() => _release.Set();
 
         public void Push(long version, IDictionary<string, Feature> features)
