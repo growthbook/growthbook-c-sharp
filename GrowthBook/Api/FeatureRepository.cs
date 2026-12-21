@@ -330,7 +330,7 @@ namespace GrowthBook.Api
 
             _nextAttemptAllowedAt = _utcNow().AddMilliseconds(delay);
 
-            _logger.LogWarning("Feature fetch failed. Consecutive failure {Attempt}, next attempt allowed in {Delay}ms", _consecutiveFailures, (int)delay);
+            _logger.LogWarning("Feature fetch failed. Consecutive failure {Attempt}; refreshes that are not forced are held off for {Delay}ms while features are cached", _consecutiveFailures, (int)delay);
         }
 
         /// <inheritdoc/>

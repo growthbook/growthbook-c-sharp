@@ -289,6 +289,41 @@ public class FeatureFetchBackoffTests
     }
 
     [Fact]
+    public async Task TheFailureWarningDoesNotPromiseAWaitTheNextLoadWillNotHonour()
+    {
+        var worker = new ScriptedWorker(_ => null);
+        var logger = new WarningLogger();
+        var repository = new FeatureRepository(logger, new InMemoryFeatureCache(0), worker, null, new ManualClock().UtcNow);
+
+        await repository.GetFeatures(Blocking);
+        await repository.GetFeatures(Blocking);
+
+        worker.Attempts.Should().Be(2, "a load into an empty cache is not held off");
+        logger.Warnings.Should().Contain(message => message.Contains("refreshes that are not forced are held off") && message.Contains("while features are cached"));
+        logger.Warnings.Should().NotContain(message => message.Contains("next attempt allowed"), "the next load went out at once");
+    }
+
+    private sealed class WarningLogger : Microsoft.Extensions.Logging.ILogger<FeatureRepository>
+    {
+        public List<string> Warnings { get; } = new List<string>();
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                lock (Warnings)
+                {
+                    Warnings.Add(formatter(state, exception));
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task AnEmptyCacheStillAttemptsRegardlessOfTheBackoff()
     {
         var worker = new ScriptedWorker(_ => null);
