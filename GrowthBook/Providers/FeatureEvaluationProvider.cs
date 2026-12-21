@@ -307,7 +307,7 @@ namespace GrowthBook.Providers
 
             foreach (var number in IntegralFloats(copy).ToList())
             {
-                number.Value = (long)Convert.ToDouble(number.Value, System.Globalization.CultureInfo.InvariantCulture);
+                number.Value = number.Value is decimal exact ? (long)exact : (long)Convert.ToDouble(number.Value, System.Globalization.CultureInfo.InvariantCulture);
             }
 
             return copy.ToString(Formatting.None);
@@ -321,6 +321,11 @@ namespace GrowthBook.Providers
             if (value.Type != JTokenType.Float)
             {
                 return false;
+            }
+
+            if (value.Value is decimal exact)
+            {
+                return decimal.Truncate(exact) == exact && Math.Abs(exact) < 9e18m;
             }
 
             var number = Convert.ToDouble(value.Value, System.Globalization.CultureInfo.InvariantCulture);

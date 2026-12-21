@@ -102,6 +102,31 @@ public class OnFeatureUsageTests : UnitTest
         usages.Should().HaveCount(expectedReports, "JSON.stringify writes an integral number the same whether it was written with a fraction or not");
     }
 
+    [Theory]
+    [InlineData(1, "1.0000000000000001", 2)]
+    [InlineData(2, "2", 1)]
+    public void OnFeatureUsageComparesDecimalValuesWithoutLosingPrecision(int first, string second, int expectedReports)
+    {
+        const string FeatureName = "checkout-limit";
+
+        var usages = new List<RecordedUsage>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = new Dictionary<string, Feature>
+            {
+                [FeatureName] = new Feature { DefaultValue = new JValue((decimal)first) }
+            },
+            OnFeatureUsage = (key, result) => usages.Add(new RecordedUsage { Key = key, Result = result })
+        });
+
+        growthBook.EvalFeature(FeatureName);
+        growthBook.Features[FeatureName] = new Feature { DefaultValue = new JValue(decimal.Parse(second, System.Globalization.CultureInfo.InvariantCulture)) };
+        growthBook.EvalFeature(FeatureName);
+
+        usages.Should().HaveCount(expectedReports, "a decimal value is compared exactly, and an integral one as the integer it equals");
+    }
+
     [Fact]
     public void OnFeatureUsageReceivesTheCorrectSourceAndValuePerEvaluationPath()
     {
