@@ -538,9 +538,10 @@ namespace GrowthBook.Utilities
                     return Convert.ToString(item, CultureInfo.InvariantCulture);
                 case double _:
                 case float _:
-                case decimal _:
                     var number = Convert.ToDouble(item, CultureInfo.InvariantCulture);
                     return double.IsNaN(number) ? null : ConditionEvaluationProvider.JavaScriptNumberText(number);
+                case decimal exact:
+                    return DecimalId(exact);
                 case Guid guid:
                     return guid.ToString();
             }
@@ -571,9 +572,23 @@ namespace GrowthBook.Utilities
                     return null;
                 case JTokenType.Integer when !(value.Value is Enum):
                     return Convert.ToString(value.Value, CultureInfo.InvariantCulture);
+                case JTokenType.Float when value.Value is decimal exact:
+                    return DecimalId(exact);
                 default:
                     return JavaScriptText(value);
             }
+        }
+
+        /// <summary>
+        /// A decimal as JavaScript writes the number, or with all its digits when that text is not its exact value.
+        /// </summary>
+        private static string DecimalId(decimal value)
+        {
+            var text = ConditionEvaluationProvider.JavaScriptNumberText((double)value);
+
+            return decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed == value
+                ? text
+                : value.ToString("0.############################", CultureInfo.InvariantCulture);
         }
 
         /// <summary>

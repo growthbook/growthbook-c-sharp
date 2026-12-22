@@ -641,6 +641,46 @@ public class InterleaveTests
     }
 
     [Theory]
+    [InlineData("9007199254740992", "9007199254740992")]
+    [InlineData("9007199254740993", "9007199254740993")]
+    [InlineData("-9007199254740993.10", "-9007199254740993.1")]
+    [InlineData("1.0000000000000000000000000001", "1.0000000000000000000000000001")]
+    [InlineData("79228162514264337593543950335", "79228162514264337593543950335")]
+    [InlineData("2.00", "2")]
+    [InlineData("0.00", "0")]
+    [InlineData("0.1", "0.1")]
+    [InlineData("0.0000001", "1e-7")]
+    public void ADecimalIdKeepsItsExactValue(string number, string id)
+    {
+        var value = decimal.Parse(number, System.Globalization.CultureInfo.InvariantCulture);
+
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<decimal>()(value).Should().Be(id);
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<object>()(new { Id = value }).Should().Be(id);
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<JToken>()(new JObject { ["id"] = value }).Should().Be(id);
+    }
+
+    [Fact]
+    public async Task DecimalIdsBeyondDoublePrecisionStayDistinct()
+    {
+        using var growthBook = InstanceFor(Payload);
+        var numbers = new Dictionary<string, IList<decimal>>
+        {
+            ["popular"] = new[] { 9007199254740992m, 9007199254740993m },
+            ["buyers"] = new[] { 9007199254740993m, 9007199254740994m }
+        };
+
+        var result = await growthBook.InterleaveAsync(new InterleaveOptions<decimal, RankerConfig>
+        {
+            Key = "search",
+            RankingId = "r1",
+            GetList = (config, cancellationToken) => Task.FromResult(numbers[config.List])
+        });
+
+        result.InExperiment.Should().BeTrue();
+        result.Result.Should().BeEquivalentTo(new[] { 9007199254740992m, 9007199254740993m, 9007199254740994m });
+    }
+
+    [Theory]
     [InlineData(@"{ ""id"": [ 1, 2 ] }", "1,2")]
     [InlineData(@"{ ""id"": { ""sku"": 1 } }", "[object Object]")]
     [InlineData(@"{ ""id"": 1.5 }", "1.5")]
