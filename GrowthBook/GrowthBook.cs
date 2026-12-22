@@ -882,7 +882,7 @@ namespace GrowthBook
             {
                 if (deferred)
                 {
-                    _logger?.LogDebug("Deferred a tracking call for \'{Key}\' until a tracking callback is set", key);
+                    _logger?.LogDebug("Deferred a tracking call for experiment \'{ExperimentKey}\' until a tracking callback is set", experiment.Key);
                 }
 
                 return;
@@ -904,7 +904,7 @@ namespace GrowthBook
 
             if (shouldTrack)
             {
-                InvokeTrackingCallback(callback, experiment, result, key);
+                InvokeTrackingCallback(callback, experiment, result);
             }
         }
 
@@ -925,7 +925,7 @@ namespace GrowthBook
         /// Calls the tracking callback, absorbing anything it throws. A consumer's sink must not be able to
         /// abort an evaluation or cut a flush short partway through.
         /// </summary>
-        private void InvokeTrackingCallback(Action<Experiment, ExperimentResult> callback, Experiment experiment, ExperimentResult result, string key)
+        private void InvokeTrackingCallback(Action<Experiment, ExperimentResult> callback, Experiment experiment, ExperimentResult result)
         {
             try
             {
@@ -933,7 +933,7 @@ namespace GrowthBook
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Encountered unhandled exception during tracking callback for experiment with combined key \'{Key}\'", key);
+                _logger.LogError(ex, "Encountered unhandled exception during tracking callback for experiment \'{ExperimentKey}\'", experiment.Key);
             }
         }
 
@@ -974,7 +974,7 @@ namespace GrowthBook
 
                 if (shouldTrack)
                 {
-                    InvokeTrackingCallback(callback, call.Value.Experiment, call.Value.Result, call.Key);
+                    InvokeTrackingCallback(callback, call.Value.Experiment, call.Value.Result);
                 }
             }
         }

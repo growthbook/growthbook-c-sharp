@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -33,12 +35,13 @@ public class DeferredTrackingCallTests : UnitTest
         }
     };
 
-    private static GrowthBook NewInstance(string userId = "user-1", Action<Experiment, ExperimentResult> trackingCallback = null) =>
+    private static GrowthBook NewInstance(string userId = "user-1", Action<Experiment, ExperimentResult> trackingCallback = null, ILoggerFactory loggerFactory = null) =>
         new GrowthBook(new Context
         {
             Attributes = JObject.FromObject(new { id = userId }),
             Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
-            TrackingCallback = trackingCallback
+            TrackingCallback = trackingCallback,
+            LoggerFactory = loggerFactory
         });
 
     [Fact]
@@ -245,6 +248,39 @@ public class DeferredTrackingCallTests : UnitTest
         repository.MarkAttempts.Should().ContainSingle("the flush goes through every buffered call, and only the new assignment should be one")
             .Which.Should().Contain("user-2");
         tracked.Should().Equal("user-1", "user-2");
+    }
+
+    [Fact]
+    public void TheLogNamesTheExperimentButNotTheUser()
+    {
+        var logged = new List<(LogLevel Level, string Message, Exception Exception)>();
+
+        using var growthBook = NewInstance("synthetic-user-1", loggerFactory: new CapturingLoggerFactory(logged));
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.SetTrackingCallback((_, _) => throw new InvalidOperationException("the consumer's sink is broken"));
+        growthBook.UpdateAttributes(new { id = "synthetic-user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        logged.Should().NotContain(x => x.Message.Contains("synthetic-user"), "a user id is personal data, and the log goes wherever the host sends it");
+        logged.Should().ContainSingle(x => x.Message.StartsWith("Deferred")).Which.Message.Should().Contain("my-experiment");
+        logged.Where(x => x.Level == LogLevel.Error).Should().HaveCount(2, "the callback throws once in the flush and once on a live call")
+            .And.OnlyContain(x => x.Message.Contains("my-experiment") && x.Exception is InvalidOperationException);
+    }
+
+    private sealed class CapturingLoggerFactory : ILoggerFactory, ILogger
+    {
+        private readonly List<(LogLevel Level, string Message, Exception Exception)> _logged;
+
+        public CapturingLoggerFactory(List<(LogLevel Level, string Message, Exception Exception)> logged) => _logged = logged;
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public void AddProvider(ILoggerProvider provider) { }
+        public void Dispose() { }
+        public IDisposable BeginScope<TState>(TState state) => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter) =>
+            _logged.Add((logLevel, formatter(state, exception), exception));
     }
 
     private sealed class SharedTrackingRepository : IGrowthBookFeatureRepository
