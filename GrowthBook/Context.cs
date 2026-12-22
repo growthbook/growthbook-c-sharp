@@ -116,8 +116,13 @@ namespace GrowthBook
         /// <summary>
         /// A features endpoint response supplied inline, so the SDK can evaluate before it reaches the network.
         /// The shape is the one the API returns: <c>features</c> or <c>encryptedFeatures</c>, optionally with
-        /// <c>savedGroups</c> or <c>encryptedSavedGroups</c>. A later refresh replaces it.
+        /// <c>savedGroups</c> or <c>encryptedSavedGroups</c>.
         /// </summary>
+        /// <remarks>
+        /// What it carries takes precedence over <see cref="Features"/>, <see cref="EncryptedFeatures"/> and
+        /// <see cref="SavedGroups"/>, as a payload does in the JavaScript SDK. Loading features replaces its features
+        /// but keeps its saved groups. One that cannot be read throws from the <see cref="GrowthBook"/> constructor.
+        /// </remarks>
         public string InitialPayload { get; set; }
 
         /// <summary>

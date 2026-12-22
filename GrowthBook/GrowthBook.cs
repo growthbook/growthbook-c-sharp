@@ -64,7 +64,9 @@ namespace GrowthBook
         {
             ValidateRemoteEvaluationConfiguration(context);
 
-            var bootstrap = ReadBootstrapPayload(context);
+            var initialPayload = context.InitialPayload is null
+                ? null
+                : FeaturePayloadParser.Parse(context.InitialPayload, context.DecryptionKey);
 
             _context = context;
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
@@ -76,11 +78,6 @@ namespace GrowthBook
             Experiments = context.Experiments ?? new List<Experiment>();
             ForcedVariations = context.ForcedVariations;
 
-            if (Features.Count == 0 && bootstrap?.Features != null)
-            {
-                Features = bootstrap.Features.ToDictionary(k => k.Key, v => v.Value);
-            }
-
             _qaMode = context.QaMode;
             _trackingCallback = context.TrackingCallback;
             _assigned = new Dictionary<string, ExperimentAssignment>();
@@ -89,7 +86,7 @@ namespace GrowthBook
             _stickyBucketAssignmentDocs = context.StickyBucketAssignmentDocs is null
                 ? new ConcurrentDictionary<string, StickyAssignmentsDocument>()
                 : new ConcurrentDictionary<string, StickyAssignmentsDocument>(context.StickyBucketAssignmentDocs);
-            _savedGroups = context.SavedGroups ?? bootstrap?.SavedGroups;
+            _savedGroups = initialPayload?.SavedGroups ?? context.SavedGroups;
             _previousAttributes = context.Attributes?.DeepClone() as JObject;
             _previousForcedVariations = context.ForcedVariations?.ToDictionary(k => k.Key, v => v.Value);
 
@@ -132,7 +129,15 @@ namespace GrowthBook
             _featureEvaluator.ExperimentEvaluator = _experimentEvaluator;
             _experimentEvaluator.FeatureEvaluator = _featureEvaluator;
 
-            ApplyEncryptedFeatures(context);
+            if (initialPayload?.Features != null)
+            {
+                Features = initialPayload.Features;
+            }
+            else
+            {
+                ApplyEncryptedFeatures(context);
+            }
+
             RefreshStickyBuckets();
 
             if (context.FeatureRepository != null)
@@ -874,27 +879,7 @@ namespace GrowthBook
             }
         }
 
-        /// <summary>
-        /// Reads whichever inline payload the context carries, so evaluation can start before the first fetch.
-        /// </summary>
-        private static FeaturePayloadParser.Payload ReadBootstrapPayload(Context context)
-        {
-            if (!context.InitialPayload.IsNullOrWhitespace())
-            {
-                return FeaturePayloadParser.Parse(context.InitialPayload, context.DecryptionKey, nameof(Context.InitialPayload));
-            }
-
-            if (!context.EncryptedFeatures.IsNullOrWhitespace())
-            {
-                var payload = JsonConvert.SerializeObject(new { encryptedFeatures = context.EncryptedFeatures });
-
-                return FeaturePayloadParser.Parse(payload, context.DecryptionKey, nameof(Context.EncryptedFeatures));
-            }
-
-            return null;
-        }
-
-        /// <summary>
+         /// <summary>
         /// Validates that remote evaluation configuration is correct.
         /// </summary>
         /// <param name="context">The context to validate</param>

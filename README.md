@@ -138,7 +138,7 @@ var growthBook = new GrowthBook.GrowthBook(
 // Works straight away, with no fetch.
 if (growthBook.IsOn("new-home")) { ... }
 
-// The snapshot is only a bridge: a successful refresh replaces it.
+// The snapshot is only a bridge: loading features replaces the ones it carried.
 await growthBook.LoadFeatures();
 ```
 
@@ -161,11 +161,12 @@ new Context {
 A payload that cannot be read throws from the constructor rather than starting with no features, so a bad
 snapshot or a mismatched `DecryptionKey` fails at startup instead of silently evaluating everything as off.
 
-If the refresh then fails because the API is unreachable, the snapshot stays in place: `LoadFeaturesWithResult`
-reports the failure while evaluation keeps working.
+If the load then fails because the API is unreachable, the snapshot stays in place: `LoadFeaturesWithResult`
+reports the failure while `IsOn`, `EvalFeature` and `GetFeatureValue` keep answering from it. The async variants
+load features first when a `ClientKey` or a repository is set, and throw if that load fails.
 
-Features passed directly in `Context.Features` take precedence — the payload only fills the gap when none were
-supplied.
+What the payload carries takes precedence over `Features`, `EncryptedFeatures` and `SavedGroups` on the context, as
+it does in the JavaScript SDK. Loading features does not replace its saved groups.
 
 ---
 
