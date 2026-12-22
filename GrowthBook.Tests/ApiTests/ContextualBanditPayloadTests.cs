@@ -175,6 +175,49 @@ public class ContextualBanditPayloadTests
     }
 
     /// <summary>
+    /// The ranges put every user in the second variation, the rule's weights allow only the first. Without a matching
+    /// leaf the weights decide; without the definition the rule is an ordinary experiment and its ranges do.
+    /// </summary>
+    [Theory]
+    [InlineData("cb-bandit", "control")]
+    [InlineData("cb-missing", "treatment")]
+    public void TheRulesRangesDecideTheAssignmentOnlyWhenTheBanditIsMissing(string banditKey, string expectedValue)
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(@"{
+            ""features"": { ""bandit-feature"": { ""defaultValue"": ""default"", ""rules"": [ {
+                ""key"": ""bandit-exp"", ""seed"": ""bandit-exp"", ""hashAttribute"": ""id"", ""hashVersion"": 2,
+                ""coverage"": 1, ""contextualVariations"": [ ""control"", ""treatment"" ],
+                ""weights"": [ 1, 0 ], ""ranges"": [ [ 0, 0 ], [ 0, 1 ] ],
+                ""meta"": [ { ""key"": ""0"" }, { ""key"": ""1"" } ],
+                ""contextualBanditRef"": """ + banditKey + @""" } ] } },
+            ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7,
+                ""contexts"": [ { ""leafId"": 1, ""condition"": { ""country"": ""US"" }, ""weights"": [ 0, 1 ] } ] } }
+        }");
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "1", country = "UA" }),
+            Features = payload.Features,
+            ContextualBandits = payload.ContextualBandits,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
+
+        var result = growthBook.EvalFeature("bandit-feature");
+
+        result.Value.ToString().Should().Be(expectedValue);
+
+        if (banditKey == "cb-bandit")
+        {
+            result.ExperimentResult.LeafId.Should().Be(ContextualBandit.FallbackLeafId);
+            result.ExperimentResult.VariationWeights.Should().Equal(1d, 0d);
+        }
+        else
+        {
+            result.ExperimentResult.LeafId.Should().BeNull();
+        }
+    }
+
+    /// <summary>
     /// A variation restored from a sticky bucket was chosen by whatever leaf applied at the time, which is not
     /// recorded anywhere. Reporting the leaf selected now would claim weights of [1, 0] produced a treatment.
     /// </summary>

@@ -246,6 +246,7 @@ namespace GrowthBook.Providers
                 _logger.LogDebug("Contextual bandit '{ContextualBanditRef}' is not in the payload for feature '{FeatureId}', using the rule's own weights", contextualBanditRef, featureId);
                 return;
             }
+            experiment.Ranges = null;
 
             var leaf = SelectContextualBanditLeaf(definition.Contexts, context);
 
@@ -254,11 +255,6 @@ namespace GrowthBook.Providers
                 ReportUnusableLeafWeights(leaf, definition.BanditVersion, contextualBanditRef, featureId, experiment.Variations?.Count ?? 0);
 
                 experiment.Weights = leaf.Weights;
-
-                // Bucketing prefers explicit ranges over weights, so ranges carried by the rule would decide the
-                // assignment while tracking reported the leaf's weights. Dropping them lets the leaf's weights be
-                // turned into the ranges that actually select the variation.
-                experiment.Ranges = null;
                 experiment.ContextualBandit = new ContextualBandit
                 {
                     LeafId = leaf.LeafId,
