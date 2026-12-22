@@ -219,9 +219,39 @@ public class DeferredTrackingCallTests : UnitTest
         tracked.Should().Equal(new[] { "live:my-experiment" }, "the instances share the repository the call was tracked through");
     }
 
+    [Fact]
+    public void AnAssignmentAlreadyTrackedIsNotBufferedOnceTheCallbackIsRemoved()
+    {
+        var repository = new SharedTrackingRepository();
+        var tracked = new List<string>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository,
+            TrackingCallback = (_, result) => tracked.Add(result.HashValue)
+        });
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.SetTrackingCallback(null);
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.UpdateAttributes(new { id = "user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        repository.MarkAttempts.Clear();
+        growthBook.SetTrackingCallback((_, result) => tracked.Add(result.HashValue));
+
+        repository.MarkAttempts.Should().ContainSingle("the flush goes through every buffered call, and only the new assignment should be one")
+            .Which.Should().Contain("user-2");
+        tracked.Should().Equal("user-1", "user-2");
+    }
+
     private sealed class SharedTrackingRepository : IGrowthBookFeatureRepository
     {
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _tracked = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+
+        public List<string> MarkAttempts { get; } = new List<string>();
 
         public void Cancel() { }
         public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeatures(GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
@@ -230,6 +260,11 @@ public class DeferredTrackingCallTests : UnitTest
         public void RecordAssignment(string experimentKey, ExperimentAssignment assignment) { }
         public bool IsAlreadyTracked(string trackingKey) => _tracked.ContainsKey(trackingKey);
         public void MarkAsTracked(string trackingKey) => _tracked.TryAdd(trackingKey, 0);
-        public bool TryMarkAsTracked(string trackingKey) => _tracked.TryAdd(trackingKey, 0);
+        public bool TryMarkAsTracked(string trackingKey)
+        {
+            MarkAttempts.Add(trackingKey);
+
+            return _tracked.TryAdd(trackingKey, 0);
+        }
     }
 }

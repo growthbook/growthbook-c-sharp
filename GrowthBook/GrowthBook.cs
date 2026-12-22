@@ -865,20 +865,25 @@ namespace GrowthBook
         {
             string key = GetExperimentDedupeKey(experiment, result);
             Action<Experiment, ExperimentResult> callback;
+            var deferred = false;
 
             lock (_deferredTrackingLock)
             {
                 callback = _trackingCallback;
 
-                if (callback == null)
+                if (callback == null && !IsAlreadyTracked(key))
                 {
                     _deferredTrackingCalls[key] = (experiment, result);
+                    deferred = true;
                 }
             }
 
             if (callback == null)
             {
-                _logger?.LogDebug("Deferred a tracking call for \'{Key}\' until a tracking callback is set", key);
+                if (deferred)
+                {
+                    _logger?.LogDebug("Deferred a tracking call for \'{Key}\' until a tracking callback is set", key);
+                }
 
                 return;
             }
@@ -902,6 +907,12 @@ namespace GrowthBook
                 InvokeTrackingCallback(callback, experiment, result, key);
             }
         }
+
+        private bool IsAlreadyTracked(string key)
+        {
+            return _featureRepository?.IsAlreadyTracked(key) ?? _tracked.ContainsKey(key);
+        }
+
 
         /// <summary>
         /// The key an experiment result is deduplicated by. Matches the reference SDK's
