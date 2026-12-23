@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using GrowthBook.Providers;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -129,5 +130,53 @@ public class PayloadReducerParityTests
         var result = PayloadReducer.ReducePayload(payload, new JObject());
 
         result.ContainsKey("contextualBandits").Should().BeFalse();
+    }
+
+    [Fact]
+    public void AnInterleavingIsKeptOnlyWhileItsFlagIs()
+    {
+        var payload = JObject.Parse(@"{
+            ""features"": {
+                ""$interleave:kept"": { ""defaultValue"": false },
+                ""$interleave:filtered"": { ""defaultValue"": false, ""metadata"": { ""tags"": [ ""internal"" ] } }
+            },
+            ""interleavings"": {
+                ""kept"": { ""variations"": [ { ""key"": ""a"" }, { ""key"": ""b"" } ] },
+                ""filtered"": { ""variations"": [ { ""key"": ""a"" }, { ""key"": ""b"" } ] },
+                ""flagless"": { ""variations"": [ { ""key"": ""a"" }, { ""key"": ""b"" } ] }
+            }
+        }");
+
+        var result = PayloadReducer.ReducePayload(payload, new JObject(),
+            new ReducePayloadOptions { Exclude = new PayloadFilters { Tags = new List<string> { "internal" } } });
+
+        ((JObject)result["interleavings"]).Properties().Select(x => x.Name).Should().Equal("kept");
+        JToken.DeepEquals(result["interleavings"]["kept"], payload["interleavings"]["kept"]).Should().BeTrue();
+        ((JObject)payload["interleavings"]).Count.Should().Be(3, "the input is not modified");
+    }
+
+    [Fact]
+    public void InterleavingsWhoseFlagsAreAllFilteredOutLeaveAnEmptyObject()
+    {
+        var payload = JObject.Parse(@"{
+            ""features"": { ""$interleave:search"": { ""defaultValue"": false, ""metadata"": { ""projects"": [ ""proj-a"" ] } } },
+            ""interleavings"": { ""search"": { ""variations"": [ { ""key"": ""a"" }, { ""key"": ""b"" } ] } }
+        }");
+
+        var result = PayloadReducer.ReducePayload(payload, new JObject(),
+            new ReducePayloadOptions { Include = new PayloadFilters { Projects = new List<string> { "proj-b" } } });
+
+        ((JObject)result["features"]).ContainsKey("$interleave:search").Should().BeFalse();
+        JToken.DeepEquals(result["interleavings"], new JObject()).Should().BeTrue("the JavaScript SDK returns {} here");
+    }
+
+    [Fact]
+    public void APayloadWithoutInterleavingsHasNoInterleavingsKey()
+    {
+        var payload = JObject.Parse(@"{ ""features"": { ""$interleave:exp"": { ""defaultValue"": false } } }");
+
+        var result = PayloadReducer.ReducePayload(payload, new JObject());
+
+        result.ContainsKey("interleavings").Should().BeFalse();
     }
 }

@@ -233,7 +233,7 @@ namespace GrowthBook.Api
                 {
                     _logger.LogInformation("Remote evaluation successful, received {Count} features", response.Features.Count);
 
-                    return new FeaturePayload(response.Features, response.ContextualBandits);
+                    return new FeaturePayload(response.Features, response.ContextualBandits, response.Interleavings);
                 }
                 else
                 {

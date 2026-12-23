@@ -230,6 +230,38 @@ A definition that can't be read is left out, as if the payload had not carried i
 
 ---
 
+### 8. **Interleaving Experiments**
+
+An interleaving experiment compares two rankers by merging their lists into one with team-draft interleaving: each round both rankers pick their best item not shown yet, in an order seeded by the ranking id. `InterleaveAsync` fetches both lists, merges them and reports the impression.
+
+```csharp
+public sealed class SearchConfig { public string Model { get; set; } }
+
+var result = await gb.InterleaveAsync(new InterleaveOptions<Product, SearchConfig>
+{
+    Key = "search-ranking",
+    GetList = async (config, cancellationToken) => await search.RankAsync(query, config.Model, cancellationToken),
+    FallbackConfig = new SearchConfig { Model = "default" },
+    RankingId = requestId,   // optional: reuse it across pages to replay the same list
+    MaxItems = 20            // optional
+});
+
+Render(result.Result);   // show it in this order, without re-sorting or filtering
+analytics.Track("Product Clicked", result.GetEventProperties(clicked.Id.ToString()));
+```
+
+Each ranker's JSON config is decoded into the config type. Items need an id: strings and numbers are their own, JSON objects and types with an `Id` property use it, and `GetItemId` covers anything else. For `GrowthBookClient`, pass the user's context: `client.InterleaveAsync(options, userContext)`.
+
+Exposures go to `Context.InterleaveExposureCallback`, or `Options.InterleaveExposureCallback` for `GrowthBookClient`, once per interleaved impression. Send them to your analytics system with the engagement events.
+
+The list is not interleaved, and nothing is reported, when the experiment is not in the payload, its targeting excludes the user, the user has no value for its hash attribute, the instance is disabled or in QA mode, the second ranker fails, an item has no id, or `Enabled` is false for the call. One ranker's list is served then and `result.Reason` says why. When the first ranker fails, its exception is thrown, since there is nothing left to serve.
+
+`GetInterleaveRankers<TConfig>()` and `GetInterleaveRankersForKey<TConfig>(key)` return the rankers of the experiments in the payload, for pre-computing rankings in a background job.
+
+Interleavings arrive with payloads loaded from the API, streamed, or answered by remote evaluation. For features you supply yourself, pass them in `Context.Interleavings`. As with contextual bandits, a custom cache or repository has to implement `IGrowthBookPayloadCache` or `IGrowthBookContextualBanditSource` to keep them.
+
+---
+
 ## Sticky Bucketing
 Implement a `StickyBucketService`:
 
@@ -290,6 +322,9 @@ public class Context
     /// Contextual bandit definitions for Features you supply yourself, keyed by the reference a rule points at.
     public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
 
+    /// Interleaving definitions for Features you supply yourself, keyed by experiment key.
+    public IDictionary<string, InterleavingDefinition> Interleavings { get; set; }
+
     /// Experiment definitions. Optional.
     public IList<Experiment> Experiments { get; set; }
 
@@ -313,6 +348,9 @@ public class Context
 
     /// Callback function used for tracking experiment assignments.
     public Action<Experiment, ExperimentResult> TrackingCallback { get; set; }
+
+    /// Called once for every interleaved impression.
+    public Action<InterleaveExposure> InterleaveExposureCallback { get; set; }
 
     /// A repository implementation for retrieving and caching features. Optional.
     public IGrowthBookFeatureRepository FeatureRepository { get; set; }

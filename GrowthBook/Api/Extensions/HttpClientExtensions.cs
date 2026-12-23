@@ -25,16 +25,19 @@ namespace GrowthBook.Api.Extensions
             public string EncryptedFeatures { get; set; }
             public JToken ContextualBandits { get; set; }
             public string EncryptedContextualBandits { get; set; }
+            public JToken Interleavings { get; set; }
+            public string EncryptedInterleavings { get; set; }
         }
 
         /// <summary>
         /// What a feature payload carried: the features themselves and, when the payload had any, the contextual
-        /// bandit definitions a feature rule can reference.
+        /// bandit definitions a feature rule can reference and the interleaving definitions.
         /// </summary>
         internal sealed class ParsedPayload
         {
             public IDictionary<string, Feature> Features { get; set; }
             public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
+            public IDictionary<string, InterleavingDefinition> Interleavings { get; set; }
         }
 
         public static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken)
@@ -48,7 +51,7 @@ namespace GrowthBook.Api.Extensions
         /// Sends the stored ETag and returns the response's own without storing it, so the caller can keep it with the
         /// features or drop both.
         /// </summary>
-        internal static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled, bool IsNotModified, string ETag, IDictionary<string, ContextualBanditDefinition> ContextualBandits)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken, LruETagCache etagCache)
+        internal static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled, bool IsNotModified, string ETag, IDictionary<string, ContextualBanditDefinition> ContextualBandits, IDictionary<string, InterleavingDefinition> Interleavings)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken, LruETagCache etagCache)
         {
             using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
             {
@@ -73,7 +76,7 @@ namespace GrowthBook.Api.Extensions
                 if (response.StatusCode == HttpStatusCode.NotModified)
                 {
                     logger.LogInformation("Features API returned 304 Not Modified for endpoint '{Endpoint}'", endpoint);
-                    return (null, isServerSentEventsEnabled, true, null, null);
+                    return (null, isServerSentEventsEnabled, true, null, null, null);
                 }
 
                 if (!response.IsSuccessStatusCode)
@@ -108,7 +111,7 @@ namespace GrowthBook.Api.Extensions
 
                 var payload = ParsePayloadFrom(json, logger, config);
 
-                return (payload.Features, isServerSentEventsEnabled, false, response.Headers.ETag?.ToString(), payload.ContextualBandits);
+                return (payload.Features, isServerSentEventsEnabled, false, response.Headers.ETag?.ToString(), payload.ContextualBandits, payload.Interleavings);
             }
         }
 
@@ -162,8 +165,34 @@ namespace GrowthBook.Api.Extensions
             return new ParsedPayload
             {
                 Features = FeaturesFrom(featuresResponse, logger, config),
-                ContextualBandits = ParseContextualBanditsFrom(featuresResponse, logger, config)
+                ContextualBandits = ParseContextualBanditsFrom(featuresResponse, logger, config),
+                Interleavings = ParseInterleavingsFrom(featuresResponse, logger, config)
             };
+        }
+
+        /// <summary>
+        /// Reads the interleaving definitions from a payload, from the encrypted field when that is the one present.
+        /// </summary>
+        /// <returns>The definitions, or null when the payload carried none.</returns>
+        private static IDictionary<string, InterleavingDefinition> ParseInterleavingsFrom(FeaturesResponse featuresResponse, ILogger logger, GrowthBookConfigurationOptions config)
+        {
+            if (featuresResponse.EncryptedInterleavings.IsNullOrWhitespace())
+            {
+                return InterleavingUtilities.ReadDefinitions(featuresResponse.Interleavings, logger);
+            }
+
+            try
+            {
+                var decrypted = featuresResponse.EncryptedInterleavings.DecryptWith(config.DecryptionKey);
+
+                return InterleavingUtilities.ReadDefinitions(JsonConvert.DeserializeObject<JToken>(decrypted, JsonUtilities.PayloadSettings), logger);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to decrypt the interleavings from the API response, continuing without them");
+
+                return null;
+            }
         }
 
         /// <summary>
