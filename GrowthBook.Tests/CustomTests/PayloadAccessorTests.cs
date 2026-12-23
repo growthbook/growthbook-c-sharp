@@ -82,6 +82,56 @@ public class PayloadAccessorTests : UnitTest
     }
 
     [Fact]
+    public void TracksAreExportedUnderTheNamesThePayloadUses()
+    {
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(@"{ ""flag"": { ""defaultValue"": false, ""rules"": [ {
+                ""force"": true, ""tracks"": [ {
+                    ""experiment"": { ""key"": ""exp"", ""variations"": [ false, true ] },
+                    ""result"": { ""inExperiment"": true, ""variationId"": 1, ""value"": true, ""key"": ""1"" } } ] } ] } }")
+        });
+
+        var track = growthBook.GetPayload()["features"]["flag"]["rules"][0]["tracks"][0];
+
+        ((string)track["experiment"]["key"]).Should().Be("exp");
+        ((int?)track["result"]["variationId"]).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(@"{ ""projects"": [ ""prj_1"" ], ""tags"": [ ""t"" ], ""customFields"": { ""since"": ""2026-10-20T00:00:00.000Z"" } }")]
+    [InlineData(@"{ ""allProjects"": true }")]
+    [InlineData(@"""not an object""")]
+    public void MetadataIsExportedAsReceived(string metadata)
+    {
+        var features = $@"{{ ""flag"": {{ ""defaultValue"": true, ""metadata"": {metadata}, ""rules"": [ {{ ""force"": true, ""metadata"": {metadata} }} ] }} }}";
+        var experiments = $@"[ {{ ""key"": ""auto"", ""variations"": [ 0, 1 ], ""metadata"": {metadata} }} ]";
+        var settings = new JsonSerializerSettings { DateParseHandling = DateParseHandling.None };
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(features, settings),
+            Experiments = JsonConvert.DeserializeObject<List<Experiment>>(experiments, settings)
+        });
+
+        var payload = growthBook.GetPayload();
+        var expected = JsonConvert.DeserializeObject<JToken>(metadata, settings);
+
+        payload["features"]["flag"]["metadata"].Should().Match<JToken>(x => JToken.DeepEquals(x, expected));
+        payload["features"]["flag"]["rules"][0]["metadata"].Should().Match<JToken>(x => JToken.DeepEquals(x, expected));
+        payload["experiments"][0]["metadata"].Should().Match<JToken>(x => JToken.DeepEquals(x, expected));
+    }
+
+    [Fact]
+    public void AMissingMetadataIsNotWrittenAsNull()
+    {
+        var features = new Dictionary<string, Feature> { ["flag"] = new Feature { DefaultValue = true, Rules = new List<FeatureRule> { new FeatureRule() } } };
+
+        JsonConvert.SerializeObject(features).Should().NotContain("metadata");
+        JsonConvert.SerializeObject(new Experiment { Key = "exp" }).Should().NotContain("metadata");
+    }
+
+    [Fact]
     public void AnExportedExperimentCarriesNoForceItDoesNotHave()
     {
         using var growthBook = Unencrypted();
