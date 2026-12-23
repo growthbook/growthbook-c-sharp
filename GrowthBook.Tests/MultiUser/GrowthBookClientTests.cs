@@ -470,6 +470,35 @@ public class GrowthBookClientTests
         trackedExperiment.Key.Should().Be("dark-mode");
     }
 
+    [Theory]
+    [InlineData("http://[invalid", 0, true)]
+    [InlineData("http://[invalid?my-exp=1", 1, false)]
+    [InlineData("/pricing?my-exp=1", 1, false)]
+    public async Task Run_WithAnInvalidOrRelativeUrl_StillAssignsAVariation(string url, int expectedVariation, bool expectedHashUsed)
+    {
+        using var client = CreateClient();
+        await client.InitializeAsync();
+
+        var trackedCount = 0;
+        client.SetTrackingCallback((exp, res) => trackedCount++);
+
+        // Every hashed user lands in variation 0, so variation 1 can only come from the query string.
+        var experiment = new Experiment
+        {
+            Key = "my-exp",
+            Variations = new JArray("control", "treatment"),
+            Weights = new List<double> { 1, 0 }
+        };
+
+        var result = client.Run(experiment,
+            new UserContext { Attributes = JObject.Parse("{\"id\": \"user-1\"}"), Url = url });
+
+        result.InExperiment.Should().BeTrue();
+        result.VariationId.Should().Be(expectedVariation);
+        result.HashUsed.Should().Be(expectedHashUsed);
+        trackedCount.Should().Be(expectedHashUsed ? 1 : 0, "a query string override is not a real exposure");
+    }
+
     [Fact]
     public async Task GetFeature_WithAJsonNullValue_ReturnsTheFallback()
     {

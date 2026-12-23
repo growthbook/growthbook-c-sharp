@@ -29,17 +29,17 @@ namespace GrowthBook.Utilities
                 return null;
             }
 
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var res))
+            // Read the text after the first '?' instead of parsing the URL, so a malformed or relative
+            // URL doesn't throw and gives the same override as the JavaScript SDK.
+            var parts = url.Split('?');
+            var query = parts.Length > 1 ? parts[1].Split('#')[0] : null;
+
+            if (query.IsNullOrWhitespace())
             {
                 return null;
             }
 
-            if (res.Query.IsNullOrWhitespace())
-            {
-                return null;
-            }
-
-            NameValueCollection qs = HttpUtility.ParseQueryString(res.Query);
+            NameValueCollection qs = HttpUtility.ParseQueryString(query);
             var variation = qs.Get(id);
 
             if (variation.IsNullOrWhitespace())

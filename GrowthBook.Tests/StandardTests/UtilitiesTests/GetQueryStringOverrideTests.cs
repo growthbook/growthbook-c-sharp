@@ -36,13 +36,17 @@ public class GetQueryStringOverrideTests : UnitTest
     }
 
     [Theory]
-    [InlineData("not-a-valid-url")]
-    [InlineData("http://[invalid?my-exp=1")]
-    [InlineData("http://example.com:notaport?my-exp=1")]
-    public void GetQueryStringOverride_InvalidUrl_ReturnsNull(string url)
+    [InlineData("not-a-valid-url", null)]
+    [InlineData("http://[invalid?my-exp=1", 1)]
+    [InlineData("http://example.com:notaport?my-exp=1", 1)]
+    [InlineData("example.com/pricing?my-exp=1", 1)]
+    [InlineData("/pricing?my-exp=1", 1)]
+    [InlineData("/pricing?my-exp=1#plans", 1)]
+    [InlineData("/pricing#plans", null)]
+    public void GetQueryStringOverride_InvalidOrRelativeUrl_ReadsTheTextAfterTheQuestionMark(string url, int? expected)
     {
         var actualResult = ExperimentUtilities.GetQueryStringOverride("my-exp", url, 2);
 
-        actualResult.Should().BeNull("because an unparseable URL cannot provide a query string override");
+        actualResult.Should().Be(expected, "because the URL is not parsed, only its query string is read");
     }
 }
