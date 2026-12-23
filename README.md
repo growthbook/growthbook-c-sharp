@@ -247,7 +247,11 @@ var growthBook = new GrowthBook.GrowthBook(new Context
 });
 ```
 
+When the cache is set as `Context.FeatureCache` and there is a `Context.DecryptionKey`, the file is encrypted with that key. Without one it holds the features as plain text.
+
 ### Custom cache (e.g. Redis)
+
+A custom cache receives the features decrypted, so encrypt them there if your payload is encrypted.
 
 ```csharp
 public class RedisFeatureCache : IGrowthBookFeatureCache

@@ -366,6 +366,77 @@ public class FileBasedFeatureCacheTests : IDisposable
         Directory.GetFiles(directory, "*.tmp").Should().ContainSingle("only the planted link is left, no temporary file of the cache's own");
     }
 
+    private const string EncryptionKey = "Zvwv/+uhpFDznZ6SX28Yjg==";
+
+    private string CacheFile => Path.Combine(_testCachePath, $"GrowthBook-Cache-{Sha256Hex("client-under-test")}", "gb-features.json");
+
+    private FileBasedFeatureCache AttachedToAClientWith(string decryptionKey, CapturingLogger logger = null)
+    {
+        var cache = new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath, logger: logger);
+
+        using var growthBook = new GrowthBook(new Context { ClientKey = "client-under-test", DecryptionKey = decryptionKey, FeatureCache = cache });
+
+        return cache;
+    }
+
+    [Fact]
+    public async Task WithADecryptionKeyTheFileIsEncryptedAndReadBackAfterARestart()
+    {
+        await AttachedToAClientWith(EncryptionKey).RefreshWith(_availableFeatures);
+
+        File.ReadAllText(CacheFile).Should().NotContain("{").And.NotContain(FirstFeatureId);
+        (await AttachedToAClientWith(EncryptionKey).GetFeatures()).Should().BeEquivalentTo(_availableFeatures);
+    }
+
+    [Fact]
+    public async Task APlainTextFileIsEncryptedOnceTheKeyIsKnown()
+    {
+        await _cache.RefreshWith(_availableFeatures);
+        File.ReadAllText(CacheFile).Should().Contain(FirstFeatureId, "there is no key yet");
+
+        var cache = AttachedToAClientWith(EncryptionKey);
+
+        File.ReadAllText(CacheFile).Should().NotContain(FirstFeatureId);
+        (await cache.GetFeatures()).Should().HaveCount(_availableFeatures.Count);
+    }
+
+    [Fact]
+    public async Task APlainTextFileAtANewLocationIsEncryptedToo()
+    {
+        await _cache.RefreshWith(_availableFeatures);
+        var cache = AttachedToAClientWith(EncryptionKey);
+        cache.SetCacheKey("another-client");
+
+        File.WriteAllText(CacheFile, JsonConvert.SerializeObject(_availableFeatures));
+        cache.SetCacheKey("client-under-test");
+
+        cache.FeatureCount.Should().Be(_availableFeatures.Count);
+        File.ReadAllText(CacheFile).Should().NotContain(FirstFeatureId);
+    }
+
+    [Theory]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAA==")]
+    [InlineData(null)]
+    public async Task AnEncryptedFileIsNotReadWithoutItsKey(string key)
+    {
+        await AttachedToAClientWith(EncryptionKey).RefreshWith(_availableFeatures);
+
+        AttachedToAClientWith(key).FeatureCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AFailureToReadTheFileDoesNotLogItsContent()
+    {
+        await AttachedToAClientWith(EncryptionKey).RefreshWith(_availableFeatures);
+        File.WriteAllText(CacheFile, CryptographyUtilities.Encrypt(@"{ ""secret-flag"": { ""rules"": 5 } }", EncryptionKey));
+
+        var logger = new CapturingLogger();
+        AttachedToAClientWith(EncryptionKey, logger).FeatureCount.Should().Be(0);
+
+        logger.Messages.Should().Contain(x => x.StartsWith("Failed to load"));
+        string.Join("\n", logger.Messages).Should().NotContain("secret-flag");
+    }
+
     private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<FileBasedFeatureCache>
     {
         public List<string> Messages { get; } = new List<string>();
@@ -383,7 +454,7 @@ public class FileBasedFeatureCacheTests : IDisposable
         {
             lock (Messages)
             {
-                Messages.Add(formatter(state, exception));
+                Messages.Add(formatter(state, exception) + exception);
             }
         }
     }

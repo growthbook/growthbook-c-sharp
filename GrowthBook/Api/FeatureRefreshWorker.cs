@@ -89,6 +89,7 @@ namespace GrowthBook.Api
             _httpClientFactory = httpClientFactory;
             _config = config;
             _cache = cache;
+            (cache as FileBasedFeatureCache)?.EncryptWith(config.DecryptionKey);
             _cacheState = cache is null ? new CacheWriteState(config.EtagCacheSize) : CacheStates.GetValue(cache, _ => new CacheWriteState(config.EtagCacheSize));
 
             var hostEndpoint = config.ApiHost;

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using GrowthBook.Extensions;
 using GrowthBook.Utilities;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -20,6 +21,7 @@ namespace GrowthBook.Api
         private DateTime _nextCacheExpiration;
         private string _cacheKey = "";
         private string _customCachePath;
+        private string _encryptionKey;
         private const string DefaultFileName = "gb-features";
 
         /// <summary>
@@ -156,6 +158,32 @@ namespace GrowthBook.Api
             LoadFromFile();
         }
 
+        /// <summary>
+        /// Encrypts the file with the client's decryption key from now on, so a payload the API sent encrypted is not
+        /// kept on disk as plain text. A file that is still plain text is encrypted at once.
+        /// </summary>
+        internal void EncryptWith(string key)
+        {
+            lock (_cacheLock)
+            {
+                if (string.IsNullOrWhiteSpace(key) || key == _encryptionKey)
+                {
+                    return;
+                }
+
+                _encryptionKey = key;
+
+                if (_cachedFeatures.Count > 0)
+                {
+                    SaveToFile();
+                }
+                else
+                {
+                    LoadFromFile();
+                }
+            }
+        }
+
         public void ClearCache()
         {
             lock (_cacheLock)
@@ -193,13 +221,32 @@ namespace GrowthBook.Api
                     }
 
                     var content = File.ReadAllText(filePath);
+                    var isEncrypted = content.Length > 0 && content[0] != '{';
+
+                    if (isEncrypted)
+                    {
+                        if (_encryptionKey is null)
+                        {
+                            _logger?.LogDebug("The cache file is encrypted and is read once the decryption key is known");
+                            return;
+                        }
+
+                        content = content.DecryptWith(_encryptionKey);
+                    }
+
                     var features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(content, JsonUtilities.PayloadSettings);
                     _cachedFeatures = features ?? new Dictionary<string, Feature>();
                     _logger?.LogDebug("Loaded {Count} features from cache file", _cachedFeatures.Count);
+
+                    if (!isEncrypted && _encryptionKey != null)
+                    {
+                        SaveToFile();
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _logger?.LogError(ex, "Failed to load features from cache file");
+                    // A parser's message can quote the decrypted text, so only its type is logged.
+                    _logger?.LogError(ex is JsonException ? null : ex, "Failed to load features from cache file ({ExceptionType})", ex.GetType().Name);
                     _cachedFeatures = new Dictionary<string, Feature>();
                 }
             }
@@ -218,6 +265,11 @@ namespace GrowthBook.Api
                 }
 
                 var content = JsonConvert.SerializeObject(_cachedFeatures, Formatting.None);
+
+                if (_encryptionKey != null)
+                {
+                    content = CryptographyUtilities.Encrypt(content, _encryptionKey);
+                }
 
                 // A fresh random name, created exclusively. In a shared directory a predictable name could already be a
                 // link another account planted, and writing through it would overwrite whatever the link points at.

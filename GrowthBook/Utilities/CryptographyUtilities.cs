@@ -10,6 +10,27 @@ namespace GrowthBook.Utilities
     internal static class CryptographyUtilities
     {
         /// <summary>
+        /// Encrypts the value in the format of the API's encrypted payloads, so <see cref="Decrypt"/> can read it back.
+        /// </summary>
+        public static string Encrypt(string value, string key)
+        {
+            using (var aes = Aes.Create())
+            {
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = Convert.FromBase64String(key);
+                aes.GenerateIV();
+
+                using (var encryptor = aes.CreateEncryptor())
+                {
+                    var bytes = Encoding.UTF8.GetBytes(value);
+
+                    return $"{Convert.ToBase64String(aes.IV)}.{Convert.ToBase64String(encryptor.TransformFinalBlock(bytes, 0, bytes.Length))}";
+                }
+            }
+        }
+
+        /// <summary>
         /// Attempts to decrypt the encrypted value using the provided decryption key.
         /// </summary>
         /// <param name="encryptedString">The encrypted value.</param>
