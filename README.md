@@ -130,6 +130,7 @@ without standing up a mock server.
 ```csharp
 var growthBook = new GrowthBook.GrowthBook(
     new Context {
+        ClientKey = "sdk-abc123",
         Attributes = JObject.FromObject(new { id = userId }),
         InitialPayload = File.ReadAllText("features-snapshot.json"),
     }
