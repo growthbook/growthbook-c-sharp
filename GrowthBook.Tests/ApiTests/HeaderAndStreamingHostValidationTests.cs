@@ -40,6 +40,41 @@ public class HeaderAndStreamingHostValidationTests
     }
 
     [Theory]
+    [InlineData("secret\r\nX-Injected: 1")]
+    [InlineData("secret\nX-Injected: 1")]
+    [InlineData("secret\rX-Injected: 1")]
+    [InlineData("secret\r\n folded")]
+    [InlineData("secret\n")]
+    [InlineData("secret\0")]
+    public void AHeaderValueWithALineBreakThrowsWithoutRevealingTheValue(string value)
+    {
+        var headers = new Dictionary<string, string> { ["X-First"] = "fine", ["X-Token"] = value };
+
+        foreach (var context in new[]
+        {
+            new Context { ApiHostRequestHeaders = headers },
+            new Context { StreamingHostRequestHeaders = headers }
+        })
+        {
+            var exception = Assert.Throws<ArgumentException>(() => new GrowthBook(context));
+            exception.Message.Should().Contain("X-Token").And.NotContain("secret");
+        }
+    }
+
+    [Theory]
+    [InlineData("a\tb")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void AHeaderValueWithoutALineBreakIsAccepted(string value)
+    {
+        var headers = new Dictionary<string, string> { ["X-Token"] = value };
+
+        using var growthBook = new GrowthBook(new Context { ApiHostRequestHeaders = headers, StreamingHostRequestHeaders = headers });
+
+        growthBook.Should().NotBeNull();
+    }
+
+    [Theory]
     [InlineData("not-a-url")]
     [InlineData("ftp://example.com")]
     [InlineData("javascript:alert(1)")]

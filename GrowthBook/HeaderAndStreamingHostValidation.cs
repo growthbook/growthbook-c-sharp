@@ -23,6 +23,8 @@ namespace GrowthBook
             "Cache-Control"
         };
 
+        private static readonly char[] ForbiddenValueCharacters = { '\r', '\n', '\0' };
+
         public static void Validate(
             IDictionary<string, string> apiHostRequestHeaders,
             IDictionary<string, string> streamingHostRequestHeaders,
@@ -39,6 +41,9 @@ namespace GrowthBook
                 throw new ArgumentException($"'{reservedName}' is a reserved header managed by the SDK and cannot be set via StreamingHostRequestHeaders", parameterName);
             }
 
+            ThrowIfValueSpansLines(apiHostRequestHeaders, "ApiHostRequestHeaders", parameterName);
+            ThrowIfValueSpansLines(streamingHostRequestHeaders, "StreamingHostRequestHeaders", parameterName);
+
             if (!string.IsNullOrWhiteSpace(streamingHost) && !IsValidHttpUrl(streamingHost))
             {
                 throw new ArgumentException($"StreamingHost '{streamingHost}' is not a valid absolute http or https URL", parameterName);
@@ -50,6 +55,17 @@ namespace GrowthBook
             reservedName = headers?.Keys.FirstOrDefault(ReservedHeaderNames.Contains);
 
             return reservedName != null;
+        }
+
+        private static void ThrowIfValueSpansLines(IDictionary<string, string> headers, string optionName, string parameterName)
+        {
+            var name = headers?.FirstOrDefault(x => x.Value?.IndexOfAny(ForbiddenValueCharacters) >= 0).Key;
+
+            if (name != null)
+            {
+                // The value is left out because it is often a credential.
+                throw new ArgumentException($"The value of '{name}' in {optionName} contains a line break or a null character", parameterName);
+            }
         }
 
         private static bool IsValidHttpUrl(string value)
