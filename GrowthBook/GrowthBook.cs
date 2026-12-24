@@ -35,12 +35,30 @@ namespace GrowthBook
         private readonly FeatureEvaluationProvider _featureEvaluator;
         private readonly ExperimentEvaluationProvider _experimentEvaluator;
         private readonly IGrowthBookFeatureRepository _featureRepository;
+        private readonly bool _ownsFeatureRepository;
         private readonly IStickyBucketService _stickyBucketService;
         private readonly IDictionary<string, StickyAssignmentsDocument> _stickyBucketAssignmentDocs;
         private readonly ILogger<GrowthBook> _logger;
         private readonly JObject _savedGroups;
         private readonly ILoggerFactory _loggerFactory;
         private readonly bool _ownsLoggerFactory;
+        private readonly IDisposable _refreshSubscription;
+        private readonly bool _canEvaluateRemotely;
+        private readonly object _featuresLock = new object();
+        private long _installedRefreshVersion;
+        private long _newestRefreshVersion;
+        private FeatureRefresh _pendingRefresh;
+        private FeatureRefresh _installingRefresh;
+        private bool _installingPendingRefreshes;
+        private bool _refreshesStopped;
+
+        [ThreadStatic]
+        private static GrowthBook t_installingRefreshesOf;
+
+        internal TimeSpan RefreshesStopTimeout { get; set; } = TimeSpan.FromSeconds(5);
+        private Task _pendingRefreshesInstalled = Task.CompletedTask;
+        private long _remoteEvaluationSequence;
+        private long _publishedRemoteEvaluation;
         private readonly Context _context;
 
         /// <summary>
@@ -134,6 +152,8 @@ namespace GrowthBook
             }
             else
             {
+                _ownsFeatureRepository = true;
+
                 var featureCache = new InMemoryFeatureCache(cacheExpirationInSeconds: 60);
                 var httpClientFactory = new HttpClientFactory(requestTimeoutInSeconds: 60);
 
@@ -151,6 +171,378 @@ namespace GrowthBook
 
                 _featureRepository = new FeatureRepository(featureRepositoryLogger, featureCache, featureRefreshWorker, remoteEvaluationService);
             }
+
+            _canEvaluateRemotely = CanRepositoryEvaluateRemotely();
+
+            if (_featureRepository is IFeatureRefreshSource refreshSource)
+            {
+                _refreshSubscription = SubscribeToRefreshWeakly(refreshSource, this);
+            }
+        }
+
+        /// <summary>
+        /// Subscribes an instance to refreshes through a weak reference, so a repository that outlives it does not
+        /// keep alive an instance nobody disposed. The handler removes itself at the first refresh after the
+        /// instance was collected.
+        /// </summary>
+        private static IDisposable SubscribeToRefreshWeakly(IFeatureRefreshSource source, GrowthBook instance)
+        {
+            var target = new WeakReference<GrowthBook>(instance);
+            IDisposable subscription = null;
+
+            subscription = source.SubscribeToRefresh(refresh =>
+            {
+                if (target.TryGetTarget(out var growthBook))
+                {
+                    growthBook.OnFeaturesRefreshed(refresh);
+                }
+                else
+                {
+                    subscription?.Dispose();
+                }
+            });
+
+            return subscription;
+        }
+
+        private bool CanRepositoryEvaluateRemotely()
+        {
+            if (!_context.RemoteEval)
+            {
+                return false;
+            }
+
+            if (_featureRepository is IRemoteEvaluationCapability capability)
+            {
+                return capability.CanEvaluateRemotely;
+            }
+
+            return true;
+        }
+
+        private void OnFeaturesRefreshed(FeatureRefresh refresh)
+        {
+            if (_disposedValue || refresh?.Features is null)
+            {
+                return;
+            }
+
+            lock (_featuresLock)
+            {
+                if (_refreshesStopped || !IsWorthInstalling(refresh))
+                {
+                    return;
+                }
+
+                _newestRefreshVersion = Math.Max(_newestRefreshVersion, refresh.Version);
+
+                if (_stickyBucketService != null)
+                {
+                    if (_pendingRefresh is null || refresh.Version > _pendingRefresh.Version)
+                    {
+                        _pendingRefresh = refresh;
+                    }
+
+                    if (!_installingPendingRefreshes)
+                    {
+                        _installingPendingRefreshes = true;
+                        _pendingRefreshesInstalled = Task.Run(InstallPendingRefreshes);
+                    }
+
+                    return;
+                }
+            }
+
+            if (TryInstallRefresh(refresh))
+            {
+                LogRefreshAdopted(refresh);
+            }
+        }
+
+        /// <summary>
+        /// Loads the sticky bucket assignments of the newest pending refresh and then installs it, until none is
+        /// pending. One runs at a time per instance, so refreshes arriving meanwhile cost one load, not one each.
+        /// A refresh overtaken during its load is not installed, and the newer one is loaded for, so that assignments
+        /// saved meanwhile reach it. Overtaken again, the newest is installed on that load, unless the load brought
+        /// assignments but not all it needs, so refreshes arriving faster than the service answers, or while it fails,
+        /// cannot postpone installing indefinitely.
+        /// </summary>
+        private void InstallPendingRefreshes()
+        {
+            var drained = false;
+            var loadedAfterOvertaken = false;
+            var outerInstallation = t_installingRefreshesOf;
+            t_installingRefreshesOf = this;
+
+            try
+            {
+                while (true)
+                {
+                    FeatureRefresh refresh;
+
+                    lock (_featuresLock)
+                    {
+                        refresh = _refreshesStopped ? null : _pendingRefresh;
+                        _pendingRefresh = null;
+                        _installingRefresh = refresh;
+
+                        if (refresh is null)
+                        {
+                            _installingPendingRefreshes = false;
+                            drained = true;
+
+                            return;
+                        }
+                    }
+
+                    IList<string> loaded = null;
+
+                    try
+                    {
+                        loaded = RefreshStickyBuckets(refresh.Features, Experiments);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Could not load sticky bucket assignments for the refreshed features");
+                    }
+
+                    var installed = false;
+
+                    try
+                    {
+                        lock (_featuresLock)
+                        {
+                            _installingRefresh = null;
+
+                            if (_refreshesStopped)
+                            {
+                                continue;
+                            }
+
+                            // The cache already serves a refresh that arrived during the load.
+                            if (_pendingRefresh?.Version > refresh.Version)
+                            {
+                                if (!loadedAfterOvertaken || (loaded != null && !AreLoadedFor(loaded, _pendingRefresh.Features)))
+                                {
+                                    loadedAfterOvertaken = true;
+
+                                    continue;
+                                }
+
+                                refresh = _pendingRefresh;
+                                _pendingRefresh = null;
+                            }
+
+                            loadedAfterOvertaken = false;
+                            installed = TryInstallRefresh(refresh);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Could not install the refreshed features");
+                    }
+
+                    if (installed)
+                    {
+                        LogRefreshAdopted(refresh);
+                    }
+                }
+            }
+            finally
+            {
+                t_installingRefreshesOf = outerInstallation;
+
+                if (!drained)
+                {
+                    lock (_featuresLock)
+                    {
+                        _installingRefresh = null;
+                        _installingPendingRefreshes = !_refreshesStopped && _pendingRefresh != null;
+
+                        if (_installingPendingRefreshes)
+                        {
+                            _pendingRefreshesInstalled = Task.Run(InstallPendingRefreshes);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Stops installing pushed refreshes and waits for a sticky bucket load in flight, so the service is not used
+        /// after the instance is disposed and its state is not cleared under the installation. Called from the load
+        /// itself, through the service, it cannot wait for it, and the load installs nothing once it returns. A load
+        /// that outlasts <see cref="RefreshesStopTimeout"/> is not waited for any longer, so a stalled service cannot
+        /// hold up disposing indefinitely; it is logged, and the load still installs nothing once it returns.
+        /// </summary>
+        private void StopInstallingRefreshes()
+        {
+            Task installing;
+
+            lock (_featuresLock)
+            {
+                _refreshesStopped = true;
+                _pendingRefresh = null;
+                installing = _installingPendingRefreshes ? _pendingRefreshesInstalled : null;
+            }
+
+            if (installing != null && t_installingRefreshesOf != this)
+            {
+                bool finished;
+
+                try
+                {
+                    finished = installing.Wait(RefreshesStopTimeout);
+                }
+                catch (AggregateException)
+                {
+                    // The installation logs its own failures; disposing goes on regardless.
+                    finished = true;
+                }
+
+                if (!finished)
+                {
+                    try
+                    {
+                        _logger.LogWarning("Disposing without waiting any longer for a sticky bucket service call still running after {Timeout}", RefreshesStopTimeout);
+                    }
+                    catch (Exception)
+                    {
+                        // A failing logger must not keep the rest of the instance from being disposed.
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether the sticky bucket assignments just loaded include every one the features need for the current
+        /// attributes.
+        /// </summary>
+        /// <remarks>Needs <see cref="_featuresLock"/> held.</remarks>
+        private bool AreLoadedFor(IList<string> loaded, IDictionary<string, Feature> features)
+        {
+            return ExperimentUtilities.DeriveIdentifierAttributes(features, Experiments, Attributes ?? new JObject()).All(loaded.Contains);
+        }
+
+        /// <summary>
+        /// Loads the sticky bucket assignments after the attributes changed, for the features installed and for those
+        /// of a pushed refresh whose assignments are being loaded, possibly for the previous attributes.
+        /// </summary>
+        private void RefreshStickyBucketsForChangedAttributes()
+        {
+            FeatureRefresh installing;
+
+            lock (_featuresLock)
+            {
+                installing = _installingRefresh;
+            }
+
+            RefreshStickyBuckets();
+
+            if (installing != null)
+            {
+                RefreshStickyBuckets(installing.Features, Experiments);
+            }
+        }
+
+        private Task PendingRefreshesInstalled()
+        {
+            lock (_featuresLock)
+            {
+                return _installingPendingRefreshes ? _pendingRefreshesInstalled : Task.CompletedTask;
+            }
+        }
+
+        private bool TryInstallRefresh(FeatureRefresh refresh)
+        {
+            lock (_featuresLock)
+            {
+                if (_refreshesStopped || !IsWorthInstalling(refresh))
+                {
+                    return false;
+                }
+
+                _installedRefreshVersion = refresh.Version;
+
+                // Every subscriber is handed the same dictionary, and Dispose() clears Features. Adopting the
+                // pushed reference directly would let one instance being disposed empty the map for all the
+                // others still using it.
+                Features = new Dictionary<string, Feature>(refresh.Features);
+
+                return true;
+            }
+        }
+
+        private void LogRefreshAdopted(FeatureRefresh refresh)
+        {
+            _logger.LogDebug("Adopted '{FeatureCount}' refreshed feature(s) pushed from the repository", refresh.Features.Count);
+        }
+
+        /// <remarks>Needs <see cref="_featuresLock"/> held.</remarks>
+        private bool IsWorthInstalling(FeatureRefresh refresh)
+        {
+            if (_canEvaluateRemotely || _publishedRemoteEvaluation > 0)
+            {
+                _logger.LogDebug("Ignored a shared refresh: this instance is evaluated remotely");
+
+                return false;
+            }
+
+            // Refreshes are fanned out without a lock, so one can overtake another on its way here.
+            // The later arrival of the two is only worth installing if it is also the newer one.
+            if (refresh.Version <= _installedRefreshVersion)
+            {
+                _logger.LogDebug("Discarded a refresh at version '{Version}', already at '{InstalledVersion}'", refresh.Version, _installedRefreshVersion);
+
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Installs the result of a load that started while <paramref name="startedAtVersion"/> was the
+        /// newest refresh installed. A refresh that arrived since is newer than anything the load was
+        /// waiting on, so the load's result is dropped rather than rolling the instance back.
+        /// </summary>
+        private bool TryInstallLoadedFeatures(IDictionary<string, Feature> features, long startedAtVersion)
+        {
+            lock (_featuresLock)
+            {
+                if (_newestRefreshVersion != startedAtVersion)
+                {
+                    return false;
+                }
+
+                Features = features;
+
+                return true;
+            }
+        }
+
+        private bool TryInstallRemoteEvaluation(IDictionary<string, Feature> features, long sequence)
+        {
+            lock (_featuresLock)
+            {
+                if (sequence <= _publishedRemoteEvaluation)
+                {
+                    return false;
+                }
+
+                _publishedRemoteEvaluation = sequence;
+
+                Features = features;
+
+                return true;
+            }
+        }
+
+        private long CurrentRefreshVersion()
+        {
+            lock (_featuresLock)
+            {
+                return _newestRefreshVersion;
+            }
         }
 
         /// <summary>
@@ -165,18 +557,19 @@ namespace GrowthBook
         /// </remarks>
         private void RefreshStickyBuckets() => RefreshStickyBuckets(Features, Experiments);
 
-        private void RefreshStickyBuckets(IDictionary<string, Feature> features, IList<Experiment> experiments)
+        /// <returns>The identifiers whose assignments the features need, now loaded; null if the service was not read.</returns>
+        private IList<string> RefreshStickyBuckets(IDictionary<string, Feature> features, IList<Experiment> experiments)
         {
             if (_stickyBucketService is null)
             {
-                return;
+                return null;
             }
 
             var identifiers = ExperimentUtilities.DeriveIdentifierAttributes(features, experiments, Attributes ?? new JObject()).ToList();
 
             if (identifiers.Count == 0)
             {
-                return;
+                return identifiers;
             }
 
             IDictionary<string, StickyAssignmentsDocument> stored;
@@ -189,12 +582,12 @@ namespace GrowthBook
             {
                 _logger.LogWarning(ex, "Could not load sticky bucket assignments, keeping the ones already held");
 
-                return;
+                return null;
             }
 
             if (stored is null)
             {
-                return;
+                return null;
             }
 
             lock (_stickyBucketAssignmentDocs)
@@ -219,6 +612,8 @@ namespace GrowthBook
                     _stickyBucketAssignmentDocs[identifier] = new StickyAssignmentsDocument(fromService.AttributeName, fromService.AttributeValue, assignments);
                 }
             }
+
+            return identifiers;
         }
 
         private void ApplyEncryptedFeatures(Context context)
@@ -290,6 +685,7 @@ namespace GrowthBook
             {
                 if (disposing)
                 {
+                    StopInstallingRefreshes();
                     Attributes = null;
                     Features.Clear();
                     ForcedVariations = null;
@@ -298,7 +694,15 @@ namespace GrowthBook
                     _tracked.Clear();
                     _subscribers.Clear();
                     _asyncSubscribers.Clear();
+                    _refreshSubscription?.Dispose();
                     _featureRepository.Cancel();
+
+                    // A repository supplied on the Context belongs to the caller and may be shared with
+                    // other instances, so only one this instance built is disposed here.
+                    if (_ownsFeatureRepository && _featureRepository is IDisposable disposableRepository)
+                    {
+                        disposableRepository.Dispose();
+                    }
 
                     if (_ownsLoggerFactory && _loggerFactory is IDisposable disposableFactory)
                     {
@@ -353,7 +757,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -383,7 +787,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Cleared attributes");
             }
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -426,7 +830,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged {Count} additional attributes", additionalAttributes.Count);
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <summary>
@@ -454,7 +858,7 @@ namespace GrowthBook
 
             _logger?.LogDebug("Merged additional attributes from object");
 
-            RefreshStickyBuckets();
+            RefreshStickyBucketsForChangedAttributes();
         }
 
         /// <inheritdoc />
@@ -708,6 +1112,15 @@ namespace GrowthBook
             {
                 _logger.LogInformation("Loading features from the repository");
                 IDictionary<string, Feature> features;
+                var startedAtVersion = CurrentRefreshVersion();
+
+                var isRemoteEvaluation = _canEvaluateRemotely && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context);
+                long sequence = 0;
+
+                if (isRemoteEvaluation)
+                {
+                    sequence = Interlocked.Increment(ref _remoteEvaluationSequence);
+                }
 
                 // Use remote evaluation if enabled and configured
                 if (_context.RemoteEval && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context))
@@ -727,7 +1140,24 @@ namespace GrowthBook
                     return FeatureLoadResult.CreateFailure(errorMessage);
                 }
 
-                Features = features;
+                if (isRemoteEvaluation)
+                {
+                    if (!TryInstallRemoteEvaluation(features, sequence))
+                    {
+                        _logger.LogInformation("Loading features has completed, but a newer remote evaluation arrived while it was in flight and was kept");
+
+                        return FeatureLoadResult.CreateSuccess(Features.Count);
+                    }
+                }
+                else if (!TryInstallLoadedFeatures(features, startedAtVersion))
+                {
+                    _logger.LogInformation("Loading features has completed, but a newer refresh arrived while it was in flight and was kept");
+
+                    await PendingRefreshesInstalled().ConfigureAwait(false);
+
+                    return FeatureLoadResult.CreateSuccess(Features.Count);
+                }
+
                 RefreshStickyBuckets();
                 var featureCount = Features.Count;
 
@@ -924,12 +1354,29 @@ namespace GrowthBook
             {
                 _logger?.LogDebug("Triggering remote evaluation due to attribute changes");
 
+                var sequence = Interlocked.Increment(ref _remoteEvaluationSequence);
+                var startedAtVersion = CurrentRefreshVersion();
                 var currentContext = CreateCurrentContext();
                 var features = await _featureRepository.GetFeaturesWithContext(currentContext).ConfigureAwait(false);
 
-                if (features != null)
+                if (features is null)
                 {
-                    Features = features;
+                    return;
+                }
+
+                if (!_canEvaluateRemotely)
+                {
+                    if (TryInstallLoadedFeatures(features, startedAtVersion))
+                    {
+                        RefreshStickyBuckets();
+                        _logger?.LogDebug("Adopted {Count} features from a cache read made in place of a remote evaluation", features.Count);
+                    }
+
+                    return;
+                }
+
+                if (TryInstallRemoteEvaluation(features, sequence))
+                {
                     RefreshStickyBuckets();
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
                 }
