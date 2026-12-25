@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 using GrowthBook.Exceptions;
 using GrowthBook.MultiUser;
@@ -100,6 +101,12 @@ namespace GrowthBook.Extensions
 
                 if (!result.Success)
                 {
+                    if (result.Exception != null)
+                    {
+                        // Rethrown as it was, so that the caller sees what the load threw and where.
+                        ExceptionDispatchInfo.Capture(result.Exception).Throw();
+                    }
+
                     throw new FeatureLoadException(result.ErrorMessage);
                 }
             }
