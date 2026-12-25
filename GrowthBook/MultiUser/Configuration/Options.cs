@@ -14,7 +14,7 @@ namespace GrowthBook.MultiUser.Configuration
         public string ClientKey { get; set; }
 
         /// <summary>The GrowthBook API host. Defaults to https://cdn.growthbook.io.</summary>
-        public string ApiHost { get; set; } = "https://cdn.growthbook.io";
+        public string ApiHost { get; set; } = ApiInfo.DefaultApiHost;
 
         /// <summary>Optional decryption key. If set, the features payload is expected to be encrypted.</summary>
         public string DecryptionKey { get; set; }
