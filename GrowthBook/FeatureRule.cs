@@ -123,6 +123,12 @@ namespace GrowthBook
         public string Phase { get; set; }
 
         /// <summary>
+        /// The projects, tags and custom fields from the payload. Evaluation does not use them; they are kept for the payload export.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        internal JToken Metadata { get; set; }
+
+        /// <summary>
         /// Array of tracking calls to fire.
         /// </summary>
         public IList<TrackData> Tracks { get; set; }
