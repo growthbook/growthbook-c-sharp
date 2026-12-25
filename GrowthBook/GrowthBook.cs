@@ -64,6 +64,10 @@ namespace GrowthBook
         {
             ValidateRemoteEvaluationConfiguration(context);
 
+            var initialPayload = context.InitialPayload is null
+                ? null
+                : FeaturePayloadParser.Parse(context.InitialPayload, context.DecryptionKey);
+
             _context = context;
             _canFetchFeatures = context.FeatureRepository != null || !string.IsNullOrWhiteSpace(context.ClientKey);
             Enabled = context.Enabled;
@@ -82,7 +86,7 @@ namespace GrowthBook
             _stickyBucketAssignmentDocs = context.StickyBucketAssignmentDocs is null
                 ? new ConcurrentDictionary<string, StickyAssignmentsDocument>()
                 : new ConcurrentDictionary<string, StickyAssignmentsDocument>(context.StickyBucketAssignmentDocs);
-            _savedGroups = context.SavedGroups;
+            _savedGroups = initialPayload?.SavedGroups ?? context.SavedGroups;
             _previousAttributes = context.Attributes?.DeepClone() as JObject;
             _previousForcedVariations = context.ForcedVariations?.ToDictionary(k => k.Key, v => v.Value);
 
@@ -125,7 +129,15 @@ namespace GrowthBook
             _featureEvaluator.ExperimentEvaluator = _experimentEvaluator;
             _experimentEvaluator.FeatureEvaluator = _featureEvaluator;
 
-            ApplyEncryptedFeatures(context);
+            if (initialPayload?.Features != null)
+            {
+                Features = initialPayload.Features;
+            }
+            else
+            {
+                ApplyEncryptedFeatures(context);
+            }
+
             RefreshStickyBuckets();
 
             if (context.FeatureRepository != null)

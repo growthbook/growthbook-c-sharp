@@ -121,6 +121,56 @@ To load your features from the GrowthBook API use the following example:
 
 ---
 
+### Bootstrapping from a local payload
+
+`InitialPayload` takes a features endpoint response as a string, so the SDK can evaluate before it reaches the
+network. Use it to start from a snapshot bundled into the build or held in your own cache, and to run tests
+without standing up a mock server.
+
+```csharp
+var growthBook = new GrowthBook.GrowthBook(
+    new Context {
+        ClientKey = "sdk-abc123",
+        Attributes = JObject.FromObject(new { id = userId }),
+        InitialPayload = File.ReadAllText("features-snapshot.json"),
+    }
+);
+
+// Works straight away, with no fetch.
+if (growthBook.IsOn("new-home")) { ... }
+
+// The snapshot is only a bridge: loading features replaces the ones it carried.
+await growthBook.LoadFeatures();
+```
+
+The payload has the same shape as the API response, so `savedGroups` and the encrypted variants are understood:
+
+```json
+{
+  "features": { "new-home": { "defaultValue": true } },
+  "savedGroups": { "staff": ["user-1"] }
+}
+```
+
+```csharp
+new Context {
+    InitialPayload = @"{ ""encryptedFeatures"": ""..."" }",
+    DecryptionKey = "...",
+}
+```
+
+A payload that cannot be read throws from the constructor rather than starting with no features, so a bad
+snapshot or a mismatched `DecryptionKey` fails at startup instead of silently evaluating everything as off.
+
+If the load then fails because the API is unreachable, the snapshot stays in place: `LoadFeaturesWithResult`
+reports the failure while `IsOn`, `EvalFeature` and `GetFeatureValue` keep answering from it. The async variants
+load features first when a `ClientKey` or a repository is set, and throw if that load fails.
+
+What the payload carries takes precedence over `Features`, `EncryptedFeatures` and `SavedGroups` on the context, as
+it does in the JavaScript SDK. Loading features does not replace its saved groups.
+
+---
+
 ## Usage Guide
 
 ---
@@ -286,6 +336,9 @@ public class Context
 
     /// Feature definitions that have been encrypted. Requires DecryptionKey to decrypt.
     public string EncryptedFeatures { get; set; }
+
+    /// A features endpoint response supplied inline, so evaluation can start before the first fetch.
+    public string InitialPayload { get; set; }
 
     /// Forces specific experiments to always assign a specific variation (used for QA).
     public IDictionary<string, int> ForcedVariations { get; set; } = new Dictionary<string, int>();
