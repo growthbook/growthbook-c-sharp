@@ -218,6 +218,18 @@ var reduced = PayloadReducer.ReducePayload(
 
 ---
 
+### 7. **Contextual Bandits**
+
+A feature payload can carry contextual bandits. A rule that references one (`contextualBanditRef`) is bucketed on the weights of the first leaf whose condition matches the user, in the order the payload lists them, instead of on its own weights. When no leaf matches, it keeps its own weights.
+
+Nothing needs configuring: payloads loaded from the API, streamed, or answered by remote evaluation bring their definitions with them. For a payload you load yourself, pass them in `Context.ContextualBandits`, or `Options.ContextualBandits` for `GrowthBookClient`.
+
+The result says what the assignment was based on: `ExperimentResult.LeafId` (`ContextualBandit.FallbackLeafId`, -1, when no leaf matched), `VariationWeights` and `BanditVersion`. They are left empty when the variation came from a sticky bucket, since the leaf that chose it is not recorded.
+
+A definition that can't be read is left out, as if the payload had not carried it. A custom `IGrowthBookFeatureCache` has to implement `IGrowthBookPayloadCache` to keep the definitions beside the features, and a custom `IGrowthBookFeatureRepository` has to implement `IGrowthBookContextualBanditSource` to hand them over; without them, rules use their own weights.
+
+---
+
 ## Sticky Bucketing
 Implement a `StickyBucketService`:
 
@@ -274,6 +286,9 @@ public class Context
 
     /// Feature definitions (usually pulled from an API or cache).
     public IDictionary<string, Feature> Features { get; set; } = new Dictionary<string, Feature>();
+
+    /// Contextual bandit definitions for Features you supply yourself, keyed by the reference a rule points at.
+    public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
 
     /// Experiment definitions. Optional.
     public IList<Experiment> Experiments { get; set; }
@@ -435,6 +450,16 @@ public class ExperimentResult
 
     // If sticky bucketing was used to assign a variation.
     public bool StickyBucketUsed { get; set; }
+
+    // The contextual bandit leaf the variation was assigned on, or -1 when no leaf matched.
+    public int? LeafId { get; set; }
+
+    // The weights the variation was assigned on, when the rule references a contextual bandit: the leaf's, or the
+    // rule's own when no leaf matched.
+    public IList<double> VariationWeights { get; set; }
+
+    // The version of the contextual bandit the rule references.
+    public int? BanditVersion { get; set; }
 }
 ```
 
