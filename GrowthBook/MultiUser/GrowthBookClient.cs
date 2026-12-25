@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using GrowthBook.Api;
 using GrowthBook.Evaluation;
+using GrowthBook.Exceptions;
 using GrowthBook.Extensions;
 using GrowthBook.MultiUser.Configuration;
 using GrowthBook.Providers;
@@ -40,6 +41,12 @@ namespace GrowthBook.MultiUser
         private long _publishedRefresh;
         private readonly object _publishLock = new object();
         private bool _disposed;
+
+        /// <summary>
+        /// Canceled on dispose, so that a load in flight ends with the client even when requests have no timeout.
+        /// Only for the repository the client built: one the caller supplied may be shared.
+        /// </summary>
+        private readonly CancellationTokenSource _disposal = new CancellationTokenSource();
 
         /// <summary>
         /// Creates a new <see cref="GrowthBookClient"/> with the given options.
@@ -91,8 +98,10 @@ namespace GrowthBook.MultiUser
         /// </summary>
         /// <returns>
         /// Whether features were loaded. A repository that answers without any - such as an API response with no
-        /// <c>features</c> - is a failed load, not an empty one.
+        /// <c>features</c> - is a failed load, not an empty one. So is a request that times out or fails: the
+        /// exception is on <see cref="FeatureLoadResult.Exception"/> rather than thrown.
         /// </returns>
+        /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
         public async Task<FeatureLoadResult> InitializeAsync(CancellationToken ct = default)
         {
             var sequence = Interlocked.Increment(ref _refreshSequence);
@@ -100,16 +109,8 @@ namespace GrowthBook.MultiUser
             // A refresh started here is waited for, since nothing else installs its response. A repository of the
             // caller's own is asked as before.
             var retrievalOptions = _ownsRepository ? new GrowthBookRetrievalOptions { WaitForCompletion = true } : null;
-            var features = await _repository.GetFeatures(retrievalOptions, ct);
 
-            if (features == null)
-            {
-                return FeatureLoadResult.CreateFailure("The feature repository returned no features");
-            }
-
-            PublishFeatures(features, sequence);
-
-            return FeatureLoadResult.CreateSuccess(features.Count);
+            return await LoadFeatures(retrievalOptions, sequence, ct).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -122,8 +123,49 @@ namespace GrowthBook.MultiUser
         public async Task<FeatureLoadResult> RefreshFeaturesAsync(CancellationToken ct = default)
         {
             var sequence = Interlocked.Increment(ref _refreshSequence);
-            var features = await _repository.GetFeatures(
-                new GrowthBookRetrievalOptions { ForceRefresh = true, WaitForCompletion = true}, ct);
+
+            return await LoadFeatures(
+                new GrowthBookRetrievalOptions { ForceRefresh = true, WaitForCompletion = true }, sequence, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Loads the features and publishes them, turning a load that failed into a failed result. Only the caller's
+        /// own cancellation is thrown: a request that timed out is canceled too, but nobody asked for that.
+        /// </summary>
+        private async Task<FeatureLoadResult> LoadFeatures(GrowthBookRetrievalOptions retrievalOptions, long sequence, CancellationToken ct)
+        {
+            IDictionary<string, Feature> features;
+
+            try
+            {
+                if (_ownsRepository)
+                {
+                    // Safe to dispose here because these loads are always waited for: nothing uses the token later.
+                    using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposal.Token))
+                    {
+                        features = await _repository.GetFeatures(retrievalOptions, linked.Token).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    features = await _repository.GetFeatures(retrievalOptions, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException ex) when (_disposal.IsCancellationRequested)
+            {
+                return FeatureLoadResult.CreateFailure("The client was disposed before the features were loaded", ex);
+            }
+            catch (Exception ex)
+            {
+                var errorMessage = $"Failed to load features: {ex.Message}";
+                _logger.LogError(ex, "Failed to load features");
+
+                return FeatureLoadResult.CreateFailure(errorMessage, ex, (ex as FeatureLoadException)?.StatusCode);
+            }
 
             if (features == null)
             {
@@ -181,11 +223,15 @@ namespace GrowthBook.MultiUser
             return new Dictionary<string, Feature>(features);
         }
 
-        /// <summary>Cancels the background feature refresh worker and releases resources.</summary>
+        /// <summary>
+        /// Cancels the background feature refresh worker and any load in flight, and releases resources.
+        /// </summary>
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+
+            _disposal.Cancel();
 
             if (_ownsRepository)
             {

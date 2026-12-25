@@ -68,9 +68,15 @@ namespace GrowthBook.MultiUser.Configuration
         public int CacheExpirationInSeconds { get; set; } = 60;
 
         /// <summary>
-        /// Timeout in seconds for HTTP requests to the GrowthBook API (both polling and SSE).
-        /// Defaults to 60.
+        /// Timeout in seconds for each HTTP request to the GrowthBook API, covering the whole request: connecting,
+        /// sending and reading the response. For streaming it covers only opening the connection.
+        /// Defaults to 60, and 0 means no limit.
         /// </summary>
+        /// <remarks>
+        /// A value that is negative or too large for <see cref="System.Net.Http.HttpClient"/> makes the
+        /// <see cref="GrowthBookClient"/> constructor throw. Has no effect when <see cref="FeatureRepository"/> is
+        /// set, since that repository makes its own requests.
+        /// </remarks>
         public int HttpRequestTimeoutInSeconds { get; set; } = 60;
 
         /// <summary>

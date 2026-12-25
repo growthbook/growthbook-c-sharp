@@ -151,6 +151,18 @@ namespace GrowthBook
         public string CachePath { get; set; }
 
         /// <summary>
+        /// Timeout in seconds for each HTTP request to the GrowthBook API, covering the whole request: connecting,
+        /// sending and reading the response. Applies to loading features and to remote evaluation; for streaming it
+        /// covers only opening the connection. Defaults to 60, and 0 means no limit.
+        /// </summary>
+        /// <remarks>
+        /// A value that is negative or too large for <see cref="System.Net.Http.HttpClient"/> makes the
+        /// <see cref="GrowthBook"/> constructor throw. Has no effect when <see cref="FeatureRepository"/> is set,
+        /// since that repository makes its own requests.
+        /// </remarks>
+        public int HttpRequestTimeoutInSeconds { get; set; } = 60;
+
+        /// <summary>
         /// Enable remote evaluation of features. When true, the SDK will send user attributes
         /// to the server for evaluation instead of evaluating features locally.
         /// Cannot be used with encryption or GrowthBook Cloud.
@@ -210,6 +222,7 @@ namespace GrowthBook
                 FeatureRepository = this.FeatureRepository,
                 LoggerFactory = this.LoggerFactory,
                 CachePath = this.CachePath,
+                HttpRequestTimeoutInSeconds = this.HttpRequestTimeoutInSeconds,
                 RemoteEval = this.RemoteEval,
                 CacheKeyAttributes = this.CacheKeyAttributes?.ToArray(),
                 ForcedFeatures = this.ForcedFeatures
