@@ -189,6 +189,12 @@ Manage the lifecycle of the `GrowthBook` instance, including cleanup and resourc
   growthBook.Destroy();
   ```
 
+  Destroying or disposing an instance cancels its feature repository only if the instance built that repository
+  itself. A repository you pass in `Context.FeatureRepository` is yours: call its `Cancel()` once nothing uses it any
+  more. `GrowthBookFactory` is the exception. A repository on its base context is shared with every instance it
+  creates, and the factory's `Dispose` cancels it, so don't give the factory a repository that anything outliving it
+  still uses. Without one, each instance the factory creates builds and cancels its own.
+
 ---
 
 ### 5. **Sticky Bucketing**
