@@ -39,6 +39,12 @@ namespace GrowthBook
         public bool PreferServerSentEvents { get; set; }
 
         /// <summary>
+        /// Whether the application asked for streaming. <see cref="GrowthBook"/> prefers server sent events without
+        /// being asked, so an API that does not support them is reported in the status but not warned about.
+        /// </summary>
+        internal bool StreamingRequested { get; set; } = true;
+
+        /// <summary>
         /// The maximum number of ETags to keep for conditional feature API requests.
         /// </summary>
         public int EtagCacheSize { get; set; } = 100;
