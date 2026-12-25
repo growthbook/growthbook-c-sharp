@@ -119,6 +119,30 @@ To load your features from the GrowthBook API use the following example:
     );
     ```
 
+#### Request timeout
+
+`GrowthBook` can also fetch the features itself. Each request to the GrowthBook API is limited to 60 seconds; set
+`HttpRequestTimeoutInSeconds` to change that, or to `0` for no limit:
+
+```csharp
+var growthBook = new GrowthBook.GrowthBook(new Context
+{
+    ApiHost = "https://cdn.growthbook.io",
+    ClientKey = "sdk-abc123",
+    HttpRequestTimeoutInSeconds = 5
+});
+
+var result = await growthBook.LoadFeaturesWithResult();
+
+if (!result.Success)
+{
+    // Timed out or failed: features loaded earlier stay in use
+}
+```
+
+The limit also applies to remote evaluation. `GrowthBookClient` has the same setting on its `Options`, and
+`InitializeAsync` and `RefreshFeaturesAsync` report a timeout or a failed request in the result they return.
+
 ---
 
 ## Usage Guide
@@ -307,6 +331,9 @@ public class Context
 
     /// Custom cache directory path for the cache manager. Uses system temp directory if not specified.
     public string CachePath { get; set; }
+
+    /// Timeout in seconds for each HTTP request to the GrowthBook API. Defaults to 60, and 0 means no limit.
+    public int HttpRequestTimeoutInSeconds { get; set; }
 }
 ```
 
