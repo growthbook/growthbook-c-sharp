@@ -261,8 +261,8 @@ public class LifecycleCallbackTests : UnitTest
     }
 
     /// <summary>
-    /// Matching the JavaScript SDK, where a callback registered after <c>destroy()</c> is pushed onto a
-    /// list that has already been emptied and never runs.
+    /// Unlike the JavaScript SDK, which keeps a callback registered after <c>destroy()</c> and runs it if
+    /// <c>destroy()</c> is called again.
     /// </summary>
     /// <remarks>
     /// Running it there and then was the other option. It was rejected because the same registration

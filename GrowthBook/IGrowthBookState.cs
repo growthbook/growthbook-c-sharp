@@ -19,7 +19,7 @@ namespace GrowthBook
 
         /// <summary>
         /// Registers a callback to run once on teardown, before the instance's state is cleared.
-        /// Registering after teardown does nothing, matching the JavaScript SDK.
+        /// A callback registered after teardown never runs. In the JavaScript SDK a second <c>destroy()</c> runs it.
         /// </summary>
         /// <param name="callback">Null is ignored.</param>
         /// <returns>A handle that unregisters the callback, matching <see cref="IGrowthBook.Subscribe"/>.</returns>
