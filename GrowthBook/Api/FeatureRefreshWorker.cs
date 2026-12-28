@@ -43,6 +43,7 @@ namespace GrowthBook.Api
         private readonly Func<Func<Task>, Task> _startConnection = work => Task.Run(work);
         private CancellationTokenSource _refreshWorkerCancellation = new CancellationTokenSource();
         private StreamingStatus _streamingStatus;
+        private bool _hasLoadedFeatures;
         private readonly ConcurrentDictionary<string, bool> _reportedStreamingReasons = new ConcurrentDictionary<string, bool>();
 
         /// <summary>
@@ -129,7 +130,7 @@ namespace GrowthBook.Api
 
             var httpClient = _httpClientFactory.CreateClient(ConfiguredClients.DefaultApiClient);
 
-            var response = await httpClient.GetFeaturesFrom(_featuresApiEndpoint, _logger, _config, cancellationToken ?? _refreshWorkerCancellation.Token, _cacheState.ETags).ConfigureAwait(false);
+            var response = await RequestFeatures(httpClient, cancellationToken ?? _refreshWorkerCancellation.Token).ConfigureAwait(false);
 
             if (response.IsNotModified)
             {
@@ -157,7 +158,7 @@ namespace GrowthBook.Api
 
                     _cacheState.ETags.Remove(_featuresApiEndpoint);
 
-                    response = await httpClient.GetFeaturesFrom(_featuresApiEndpoint, _logger, _config, cancellationToken ?? _refreshWorkerCancellation.Token, _cacheState.ETags).ConfigureAwait(false);
+                    response = await RequestFeatures(httpClient, cancellationToken ?? _refreshWorkerCancellation.Token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -174,6 +175,7 @@ namespace GrowthBook.Api
 
             if (response.Features is null)
             {
+                ReportFailedFirstLoad();
                 return null;
             }
 
@@ -189,6 +191,19 @@ namespace GrowthBook.Api
             return response.Features;
         }
 
+        private async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled, bool IsNotModified, string ETag)> RequestFeatures(HttpClient httpClient, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await httpClient.GetFeaturesFrom(_featuresApiEndpoint, _logger, _config, cancellationToken, _cacheState.ETags).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                ReportFailedFirstLoad();
+                throw;
+            }
+        }
+
         /// <summary>
         /// Now that the cache holds a payload, decides whether the server sent events listener should run, from what
         /// the server last said about streaming as it stands now, and starts or stops it to match.
@@ -200,6 +215,7 @@ namespace GrowthBook.Api
                 lock (_sseClientLock)
                 {
                     _isServerSentEventsEnabled = Volatile.Read(ref _cacheState.StreamingSupport) == 1;
+                    RecordFirstLoad();
 
                     if (!_isServerSentEventsEnabled)
                     {
@@ -310,6 +326,7 @@ namespace GrowthBook.Api
                 }
 
                 var hasConnected = false;
+                var failedOpenings = 0;
                 Exception lastConnectionError = null;
             
                 client.AddEventListener(null, async (sseEvent) =>
@@ -362,7 +379,8 @@ namespace GrowthBook.Api
                                 }
                                 else
                                 {
-                                    ReportStreamingUnavailable("the connection could not be opened", lastConnectionError);
+                                    failedOpenings++;
+                                    ReportStreamingUnavailable("the connection could not be opened", lastConnectionError, warn: failedOpenings > 1);
                                 }
                                 break;
 
@@ -433,6 +451,33 @@ namespace GrowthBook.Api
             }
 
             ReportStreamingUnavailable("the connection is closed", warn: false);
+        }
+
+        private void ReportFailedFirstLoad()
+        {
+            lock (_statusLock)
+            {
+                if (_config.PreferServerSentEvents && !_hasLoadedFeatures)
+                {
+                    ReportStreamingUnavailable("the first feature load failed");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Features are here, so an earlier failed load no longer says why streaming is not running.
+        /// </summary>
+        private void RecordFirstLoad()
+        {
+            lock (_statusLock)
+            {
+                if (!_hasLoadedFeatures && !_refreshWorkerCancellation.IsCancellationRequested)
+                {
+                    Volatile.Write(ref _streamingStatus, StreamingStatus.Pending);
+                }
+
+                _hasLoadedFeatures = true;
+            }
         }
 
         private void ReportStopped()
