@@ -12,5 +12,15 @@ namespace GrowthBook.Utilities
         {
             DateParseHandling = DateParseHandling.None
         };
+
+        /// <summary>
+        /// Writes the SDK's models back out as a payload. Its own serializer, so the host's
+        /// JsonConvert.DefaultSettings cannot change what is exported, and members the model holds no value for are
+        /// left out: an SDK reading the payload takes a rule with a force key for a force rule, whatever the value.
+        /// </summary>
+        public static readonly JsonSerializer PayloadWriter = JsonSerializer.Create(new JsonSerializerSettings
+        {
+            NullValueHandling = NullValueHandling.Ignore
+        });
     }
 }

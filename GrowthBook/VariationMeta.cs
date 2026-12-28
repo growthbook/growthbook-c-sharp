@@ -1,4 +1,6 @@
 using System;
+using Newtonsoft.Json.Serialization;
+using Newtonsoft.Json;
 using System.Collections.Generic;
 using System.Text;
 
@@ -7,6 +9,7 @@ namespace GrowthBook
     /// <summary>
     /// Represents meta info about an experiment variation.
     /// </summary>
+    [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
     public class VariationMeta
     {
         /// <summary>

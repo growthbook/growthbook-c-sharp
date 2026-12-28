@@ -23,6 +23,12 @@ namespace GrowthBook
         public IList<FeatureRule> Rules { get; set; }
 
         /// <summary>
+        /// The projects, tags and custom fields from the payload. Evaluation does not use them; they are kept for the payload export.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        internal JToken Metadata { get; set; }
+
+        /// <summary>
         /// Returns the default value of the feature cast to the specified type.
         /// </summary>
         /// <typeparam name="T"></typeparam>
