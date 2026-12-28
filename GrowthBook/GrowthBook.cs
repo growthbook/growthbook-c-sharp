@@ -910,7 +910,15 @@ namespace GrowthBook
 
         private bool IsAlreadyTracked(string key)
         {
-            return _featureRepository?.IsAlreadyTracked(key) ?? _tracked.ContainsKey(key);
+            try
+            {
+                return _featureRepository?.IsAlreadyTracked(key) ?? _tracked.ContainsKey(key);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Could not check whether a tracking call was already sent, deferring it");
+                return false;
+            }
         }
 
 
@@ -944,7 +952,8 @@ namespace GrowthBook
         /// </summary>
         /// <remarks>
         /// A no-op while no callback is set - the calls stay buffered until one is, which is what makes
-        /// <see cref="SetTrackingCallback"/> able to flush them.
+        /// <see cref="SetTrackingCallback"/> able to flush them. A call the feature repository fails to mark as tracked
+        /// also stays buffered, for the next flush.
         /// </remarks>
         public void FireDeferredTrackingCalls()
         {
@@ -968,9 +977,28 @@ namespace GrowthBook
 
             foreach (var call in deferred)
             {
-                var shouldTrack = _featureRepository != null
-                    ? _featureRepository.TryMarkAsTracked(call.Key)
-                    : _tracked.TryAdd(call.Key, 0);
+                bool shouldTrack;
+
+                try
+                {
+                    shouldTrack = _featureRepository != null
+                        ? _featureRepository.TryMarkAsTracked(call.Key)
+                        : _tracked.TryAdd(call.Key, 0);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Could not mark a deferred tracking call for experiment \'{ExperimentKey}\' as tracked, keeping it for the next flush", call.Value.Experiment.Key);
+
+                    lock (_deferredTrackingLock)
+                    {
+                        if (!_disposedValue)
+                        {
+                            _deferredTrackingCalls[call.Key] = call.Value;
+                        }
+                    }
+
+                    continue;
+                }
 
                 if (shouldTrack)
                 {

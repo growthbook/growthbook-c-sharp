@@ -251,6 +251,110 @@ public class DeferredTrackingCallTests : UnitTest
     }
 
     [Fact]
+    public void ACallTheRepositoryFailsToMarkIsSentByTheNextFlush()
+    {
+        var logged = new List<(LogLevel Level, string Message, Exception Exception)>();
+        var repository = new SharedTrackingRepository();
+        var tracked = new List<string>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "synthetic-user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository,
+            LoggerFactory = new CapturingLoggerFactory(logged)
+        });
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.UpdateAttributes(new { id = "synthetic-user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        repository.FailuresLeft = 1;
+        growthBook.SetTrackingCallback((_, result) => tracked.Add(result.HashValue));
+
+        tracked.Should().Equal(new[] { "synthetic-user-2" }, "one failure must not cost the calls after it");
+        logged.Should().ContainSingle(x => x.Level == LogLevel.Error)
+            .Which.Message.Should().Contain("my-experiment").And.NotContain("synthetic-user");
+
+        growthBook.FireDeferredTrackingCalls();
+        growthBook.FireDeferredTrackingCalls();
+
+        tracked.Should().Equal(new[] { "synthetic-user-2", "synthetic-user-1" }, "the failed call waits for the next flush and is sent once");
+        repository.MarkAttempts.Should().HaveCount(3, "a call that was sent leaves the buffer");
+    }
+
+    [Fact]
+    public void ACallIsDeferredWhenTheRepositoryCannotTellWhetherItWasTracked()
+    {
+        var repository = new SharedTrackingRepository { FailsToCheck = true };
+        var tracked = new List<string>();
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository
+        });
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.SetTrackingCallback((_, result) => tracked.Add(result.HashValue));
+
+        tracked.Should().Equal("user-1");
+    }
+
+    [Fact]
+    public void ACallbackThatFlushesDoesNotNestOncePerDeferredCall()
+    {
+        using var growthBook = NewInstance();
+
+        for (var i = 0; i < 20; i++)
+        {
+            growthBook.UpdateAttributes(new { id = $"user-{i}" });
+            growthBook.EvalFeature("experiment-feature");
+        }
+
+        var (sent, depth, deepest) = (0, 0, 0);
+
+        growthBook.SetTrackingCallback((_, _) =>
+        {
+            sent++;
+            deepest = Math.Max(deepest, ++depth);
+            growthBook.FireDeferredTrackingCalls();
+            depth--;
+        });
+
+        sent.Should().Be(20);
+        deepest.Should().Be(1, "a large buffer would otherwise overflow the stack");
+    }
+
+    [Fact]
+    public void ACallThatFailsWhileTheInstanceIsDisposedIsNotKept()
+    {
+        var repository = new SharedTrackingRepository();
+        var tracked = new List<string>();
+        var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository
+        });
+
+        growthBook.EvalFeature("experiment-feature");
+        growthBook.UpdateAttributes(new { id = "user-2" });
+        growthBook.EvalFeature("experiment-feature");
+
+        growthBook.SetTrackingCallback((_, _) =>
+        {
+            growthBook.Dispose();
+            repository.FailuresLeft = 1;
+        });
+        growthBook.SetTrackingCallback((_, result) => tracked.Add(result.HashValue));
+
+        repository.MarkAttempts.Should().HaveCount(2);
+        tracked.Should().BeEmpty();
+    }
+
+    [Fact]
     public void TheLogNamesTheExperimentButNotTheUser()
     {
         var logged = new List<(LogLevel Level, string Message, Exception Exception)>();
@@ -288,17 +392,25 @@ public class DeferredTrackingCallTests : UnitTest
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _tracked = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
 
         public List<string> MarkAttempts { get; } = new List<string>();
+        public int FailuresLeft { get; set; }
+        public bool FailsToCheck { get; set; }
 
         public void Cancel() { }
         public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeatures(GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
         public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeaturesWithContext(Context context, GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
         public bool HasIdenticalAssignment(string experimentKey, ExperimentAssignment assignment) => false;
         public void RecordAssignment(string experimentKey, ExperimentAssignment assignment) { }
-        public bool IsAlreadyTracked(string trackingKey) => _tracked.ContainsKey(trackingKey);
+        public bool IsAlreadyTracked(string trackingKey) => FailsToCheck ? throw new InvalidOperationException("the repository is down") : _tracked.ContainsKey(trackingKey);
         public void MarkAsTracked(string trackingKey) => _tracked.TryAdd(trackingKey, 0);
         public bool TryMarkAsTracked(string trackingKey)
         {
             MarkAttempts.Add(trackingKey);
+
+            if (FailuresLeft > 0)
+            {
+                FailuresLeft--;
+                throw new InvalidOperationException("the repository is down");
+            }
 
             return _tracked.TryAdd(trackingKey, 0);
         }
