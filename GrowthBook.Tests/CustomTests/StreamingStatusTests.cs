@@ -396,6 +396,38 @@ public class StreamingStatusTests : UnitTest
         logger.Warnings.Should().BeEmpty("the stream came up seconds later");
     }
 
+    [Fact]
+    public async Task APageServedInPlaceOfTheStreamIsNotAStream()
+    {
+        var logger = new WarningLogger();
+        using var handler = new HeldOpenHandler { StreamContentType = "text/html; charset=utf-8" };
+        using var worker = RealWorker(advertisesStreaming: true, logger, handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitUntil(() => logger.Warnings.Count > 0);
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
+        logger.Warnings.Should().ContainSingle().Which.Should().Contain("could not be opened");
+        logger.Causes.Should().ContainSingle().Which.Should().Contain("text/html");
+        logger.Messages.Should().NotContain(x => x.EndsWith("Connected"), "a proxy's page never carries an update");
+    }
+
+    [Theory]
+    [InlineData("text/event-stream; charset=utf-8")]
+    [InlineData("Text/Event-Stream")]
+    [InlineData(null)]
+    public async Task AStreamIsRecognisedByItsTypeOrByHavingNone(string contentType)
+    {
+        using var handler = new HeldOpenHandler { StreamContentType = contentType };
+        using var worker = RealWorker(advertisesStreaming: true, handler: handler);
+
+        await worker.RefreshCacheFromApi();
+        await WaitForState(worker, StreamingState.Active);
+
+        worker.StreamingStatus.State.Should().Be(StreamingState.Active);
+        handler.Streams.Should().ContainSingle();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -676,7 +708,7 @@ public class StreamingStatusTests : UnitTest
 
             if (_closesStreams)
             {
-                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(string.Empty, System.Text.Encoding.UTF8, "text/event-stream") };
             }
 
             await Task.Delay(Timeout.Infinite, cancellationToken);
@@ -912,6 +944,8 @@ public class StreamingStatusTests : UnitTest
 
         public bool OmitsFeatures { get; set; }
 
+        public string StreamContentType { get; set; } = "text/event-stream";
+
         public bool FailsFeatures
         {
             get => _failsFeatures;
@@ -965,7 +999,14 @@ public class StreamingStatusTests : UnitTest
                 _streams.Add(stream);
             }
 
-            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StreamContent(stream) };
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StreamContent(stream) };
+
+            if (StreamContentType != null)
+            {
+                response.Content.Headers.Add("Content-Type", StreamContentType);
+            }
+
+            return response;
         }
 
         protected override void Dispose(bool disposing)
