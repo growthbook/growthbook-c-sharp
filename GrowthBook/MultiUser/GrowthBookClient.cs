@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using GrowthBook.Api;
@@ -148,6 +149,12 @@ namespace GrowthBook.MultiUser
             => _options.GlobalForcedVariations = forcedVariations;
 
         /// <summary>
+        /// Replaces the values features are forced to for all users. A user's own forced values take precedence.
+        /// </summary>
+        public void SetGlobalForcedFeatures(IDictionary<string, JToken> forcedFeatures)
+            => _options.GlobalForcedFeatureValues = forcedFeatures?.ToDictionary(k => k.Key, v => v.Value?.DeepClone());
+
+        /// <summary>
         /// Replaces the saved group definitions that <c>$inGroup</c> and <c>$notInGroup</c> conditions
         /// are evaluated against.
         /// </summary>
@@ -286,6 +293,7 @@ namespace GrowthBook.MultiUser
                 TrackingCallback = _options.TrackingCallback,
                 StickyBucketService = stickyBucketService,
                 ForcedVariations = _options.GlobalForcedVariations,
+                ForcedFeatureValues = _options.GlobalForcedFeatureValues,
                 Attributes = _options.GlobalAttributes,
                 SavedGroups = _options.SavedGroups
             };
@@ -296,6 +304,7 @@ namespace GrowthBook.MultiUser
                 AttributeOverrides = userContext?.AttributeOverrides,
                 RemoteGroupIds = userContext?.RemoteGroupIds,
                 ForcedVariations = userContext?.ForcedVariations,
+                ForcedFeatureValues = userContext?.ForcedFeatureValues,
                 TrackingCallback = userContext?.TrackingCallback,
                 StickyBucketService = stickyBucketService,
                 Url = userContext?.Url,

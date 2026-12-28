@@ -399,6 +399,34 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void GlobalForcedFeatureValuesSurviveRegistrationAsACopy()
+    {
+        var services = new ServiceCollection();
+        var limits = JObject.Parse(@"{""max"": 5}");
+        var options = new Options
+        {
+            ClientKey = "sdk-test",
+            FeatureRepository = CreateRepository(),
+            GlobalForcedFeatureValues = new Dictionary<string, JToken> { ["limits"] = limits }
+        };
+
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddGrowthBookClient(options);
+
+        limits["max"] = 99;
+        options.GlobalForcedFeatureValues["dark-mode"] = false;
+
+        using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<GrowthBookClient>();
+        var user = new UserContext { Attributes = new JObject { ["id"] = "user-1" } };
+
+        var result = client.EvalFeature("limits", user);
+        result.Source.Should().Be(FeatureResult.SourceId.Override);
+        result.Value["max"].Value<int>().Should().Be(5);
+        client.EvalFeature("dark-mode", user).Source.Should().Be(FeatureResult.SourceId.DefaultValue);
+    }
+
+    [Fact]
     public void CloningKeepsTheHttpClientFactory()
     {
         var factory = new HttpClientFactory();
