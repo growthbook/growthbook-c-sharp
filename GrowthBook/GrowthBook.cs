@@ -495,6 +495,8 @@ namespace GrowthBook
             }
 
             _previousAttributes = changed.DeepClone() as JObject;
+
+            RefreshStickyBuckets();
         }
 
         /// <inheritdoc />

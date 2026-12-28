@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using GrowthBook.Extensions;
 using GrowthBook.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
@@ -98,6 +99,24 @@ public class StickyBucketRefreshTests
         gb.MergeAttributes(new Dictionary<string, object> { ["id"] = "user-2" });
 
         gb.GetFeatureValue("feature", -1).Should().Be(0);
+    }
+
+    [Fact]
+    public void RemovingTheIdentifierLoadsTheAssignmentsOfTheFallbackOne()
+    {
+        var service = new InMemoryStickyBucketService();
+        var features = Features(0, 1);
+        features["feature"].Rules[0].FallbackAttribute = "deviceId";
+
+        using var gb = Create(service, "user-1", features);
+        gb.MergeAttributes(new Dictionary<string, object> { ["deviceId"] = "device-1" });
+
+        // Saved by another instance after this one had loaded its assignments.
+        service.SaveAssignments(new StickyAssignmentsDocument("deviceId", "device-1", new Dictionary<string, string> { ["exp__0"] = "0" }));
+
+        gb.WithoutAttribute("id");
+
+        gb.GetFeatureValue("feature", -1).Should().Be(0, "device-1 was assigned 0 before, though hashing picks 1");
     }
 
     /// <summary>
