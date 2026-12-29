@@ -165,6 +165,12 @@ Run A/B tests and manage experiment assignments.
   var result = growthBook.Run(experiment);
   ```
 
+- **Set the Tracking Callback Later**:
+  ```csharp
+  growthBook.SetTrackingCallback((experiment, result) => SendToAnalytics(experiment, result));
+  ```
+  Assignments made while no callback is set are kept in memory, and `SetTrackingCallback` sends them. A call that could not be marked as tracked, because a custom `FeatureRepository` threw, stays for the next flush: call `FireDeferredTrackingCalls()` to retry.
+
 ---
 
 ### 3. **Attribute Management**
