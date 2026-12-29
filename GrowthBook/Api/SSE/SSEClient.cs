@@ -135,6 +135,13 @@ namespace GrowthBook.Api.SSE
                             throw new HttpRequestException($"SSE connection failed with status code: {response.StatusCode}");
                         }
 
+                        var mediaType = response.Content?.Headers.ContentType?.MediaType;
+
+                        if (mediaType != null && !string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new HttpRequestException($"SSE connection failed with content type: {mediaType}");
+                        }
+
                         SetConnectionStatus(SSEConnectionStatus.Connected);
 
                         using (cancellationToken.Register(response.Dispose))

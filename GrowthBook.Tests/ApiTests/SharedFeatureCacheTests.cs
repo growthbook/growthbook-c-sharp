@@ -80,6 +80,30 @@ public class SharedFeatureCacheTests
 
         handler.NotModifiedAnswers.Should().Be(1, "the second worker's first request carried the ETag the first one stored");
         SpinWait.SpinUntil(() => handler.Streams >= 2, TimeSpan.FromSeconds(5)).Should().BeTrue("the second worker has to open a stream of its own");
+        SpinWait.SpinUntil(() => second.StreamingStatus.State == StreamingState.Active, TimeSpan.FromSeconds(5)).Should().BeTrue("the status describes the second worker's own stream");
+    }
+
+    /// <summary>
+    /// The first request of a worker sharing a cache can be answered 304 after that cache was emptied. The payload is
+    /// then asked for again, and a failure of that second request is a failed first load like any other.
+    /// </summary>
+    [Fact]
+    public async Task AFailedRequestForThePayloadAfterA304IsReportedAsAFailedFirstLoad()
+    {
+        var handler = new ScriptedHandler(request => request < 3
+            ? Task.FromResult((FlagOn, "\"v1\""))
+            : throw new HttpRequestException("the API is down"));
+        var cache = new InMemoryFeatureCache(60);
+        using var first = CreateWorker(handler, cache, preferStreaming: true);
+        using var second = CreateWorker(handler, cache, preferStreaming: true);
+
+        await first.RefreshCacheFromApi();
+        await cache.RefreshWith(new Dictionary<string, Feature>());
+
+        await second.Invoking(x => x.RefreshCacheFromApi()).Should().ThrowAsync<HttpRequestException>();
+
+        second.StreamingStatus.State.Should().Be(StreamingState.Unavailable);
+        second.StreamingStatus.Reason.Should().Be("the first feature load failed");
     }
 
     /// <summary>
