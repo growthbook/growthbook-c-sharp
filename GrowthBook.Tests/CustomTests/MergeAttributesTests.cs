@@ -1,11 +1,15 @@
+using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using GrowthBook.Api;
 using GrowthBook.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
+using NSubstitute;
 using Xunit;
 
 namespace GrowthBook.Tests.CustomTests;
@@ -185,5 +189,107 @@ public class MergeAttributesTests
             gb.Attributes["id"].Value<string>().Should().Be("new-user", $"the update completed in round {round}, so the old user cannot come back");
             gb.Attributes.Should().NotContainKey("old-0", $"in round {round} a merge built on the old attributes was published over the update");
         }
+    }
+
+    public static IEnumerable<object[]> Changes => new[]
+    {
+        new object[] { "update from a dictionary", (Action<GrowthBook, string>)((gb, plan) => gb.UpdateAttributes(new Dictionary<string, object> { ["id"] = "u1", ["plan"] = plan })) },
+        new object[] { "update from an object", (Action<GrowthBook, string>)((gb, plan) => gb.UpdateAttributes(new { id = "u1", plan })) },
+        new object[] { "merge", (Action<GrowthBook, string>)((gb, plan) => gb.MergeAttributes(new { plan })) },
+        new object[] { "removal", (Action<GrowthBook, string>)((gb, plan) => gb.WithoutAttribute("plan")) }
+    };
+
+    /// <summary>
+    /// The second change arrives while the first one is starting its request, and takes the attributes back. Compared
+    /// with the attributes from before the first change it looks like no change at all, and the features stay evaluated
+    /// for attributes the user no longer has.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Changes))]
+    public void AChangeDuringAnotherOnesRequestIsEvaluatedToo(string name, Action<GrowthBook, string> change)
+    {
+        var posted = new List<string>();
+        GrowthBook gb = null;
+
+        gb = CreateRemote(attributes =>
+        {
+            posted.Add((string)attributes["plan"]);
+
+            if (posted.Count == 1)
+            {
+                gb.MergeAttributes(new { plan = "free" });
+            }
+        });
+
+        change(gb, "pro");
+
+        posted.Should().Equal(new[] { name == "removal" ? null : "pro", "free" });
+
+        gb.MergeAttributes(new { plan = "free" });
+
+        posted.Should().HaveCount(2, "nothing has changed since the last request");
+    }
+
+    /// <summary>
+    /// Whichever of two overlapping changes is published last is the one the next change is compared with. Decided
+    /// outside the lock, the change published first could be remembered instead, and going back to it posted nothing.
+    /// Large attributes keep the comparison long enough for the two to overlap.
+    /// </summary>
+    [Fact]
+    public void AChangeAfterOverlappingOnesIsComparedWithTheLastPublished()
+    {
+        var large = new JObject { ["id"] = "u1" };
+
+        for (var i = 0; i < 2000; i++)
+        {
+            large[$"key-{i}"] = i;
+        }
+
+        for (var round = 0; round < 100; round++)
+        {
+            var posted = new ConcurrentQueue<string>();
+            var gb = CreateRemote(attributes => posted.Enqueue((string)attributes["plan"]), large);
+            using var start = new Barrier(2);
+
+            Task Merge(string plan) => Task.Run(() =>
+            {
+                start.SignalAndWait();
+                gb.MergeAttributes(new { plan });
+            });
+
+            Task.WaitAll(Merge("pro"), Merge("free"));
+
+            var last = (string)gb.Attributes["plan"];
+            var other = last == "pro" ? "free" : "pro";
+
+            posted.Should().HaveCount(2).And.Contain(last);
+
+            gb.MergeAttributes(new { plan = other });
+
+            posted.Should().HaveCount(3, $"in round {round} the plan went from {last} back to {other}");
+        }
+    }
+
+    private static GrowthBook CreateRemote(Action<JObject> onRequest, JObject attributes = null)
+    {
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+
+        repository.GetFeaturesWithContext(Arg.Any<Context>(), Arg.Any<GrowthBookRetrievalOptions>(), Arg.Any<CancellationToken?>())
+            .Returns(call =>
+            {
+                onRequest(call.Arg<Context>().Attributes);
+
+                return Task.FromResult<IDictionary<string, Feature>>(null);
+            });
+
+        return new GrowthBook(new Context
+        {
+            RemoteEval = true,
+            ClientKey = "test-key",
+            ApiHost = "https://api.example.com",
+            Attributes = attributes ?? new JObject { ["id"] = "u1", ["plan"] = "free" },
+            FeatureRepository = repository,
+            LoggerFactory = NullLoggerFactory.Instance
+        });
     }
 }

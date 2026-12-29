@@ -335,26 +335,15 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
+            ChangeAttributes(_ => newAttributes);
+
+            if (attributes != null)
             {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
+                _logger?.LogDebug("Updated attributes with {Count} properties", attributes.Count);
             }
-
-            lock (_attributesLock)
+            else
             {
-                Attributes = newAttributes;
-                _previousAttributes = newAttributes?.DeepClone() as JObject;
-
-                if (attributes != null)
-                {
-                    Attributes = JObject.FromObject(attributes);
-                    _logger?.LogDebug("Updated attributes with {Count} properties", attributes.Count);
-                }
-                else
-                {
-                    Attributes = new JObject();
-                    _logger?.LogDebug("Cleared attributes");
-                }
+                _logger?.LogDebug("Cleared attributes");
             }
 
             RefreshStickyBuckets();
@@ -368,26 +357,15 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
+            ChangeAttributes(_ => newAttributes);
+
+            if (attributes != null)
             {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
+                _logger?.LogDebug("Updated attributes from object");
             }
-
-            lock (_attributesLock)
+            else
             {
-                Attributes = newAttributes;
-                _previousAttributes = newAttributes?.DeepClone() as JObject;
-
-                if (attributes != null)
-                {
-                    Attributes = JObject.FromObject(attributes);
-                    _logger?.LogDebug("Updated attributes from object");
-                }
-                else
-                {
-                    Attributes = new JObject();
-                    _logger?.LogDebug("Cleared attributes");
-                }
+                _logger?.LogDebug("Cleared attributes");
             }
 
             RefreshStickyBuckets();
@@ -453,26 +431,17 @@ namespace GrowthBook
         /// </summary>
         private void MergeAttributes(JObject additions)
         {
-            JObject merged;
-
-            lock (_attributesLock)
+            ChangeAttributes(current =>
             {
-                merged = Attributes?.DeepClone() as JObject ?? new JObject();
+                var merged = current?.DeepClone() as JObject ?? new JObject();
 
                 foreach (var property in additions.Properties())
                 {
                     merged[property.Name] = property.Value;
                 }
 
-                Attributes = merged;
-            }
-
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(merged))
-            {
-                TriggerRemoteEvaluationAsync(merged).ConfigureAwait(false);
-            }
-
-            _previousAttributes = merged.DeepClone() as JObject;
+                return merged;
+            });
         }
 
         /// <summary>
@@ -480,23 +449,39 @@ namespace GrowthBook
         /// </summary>
         internal void RemoveAttribute(string key)
         {
+            ChangeAttributes(current =>
+            {
+                var changed = current?.DeepClone() as JObject ?? new JObject();
+                changed.Remove(key);
+
+                return changed;
+            });
+
+            RefreshStickyBuckets();
+        }
+
+        /// <summary>
+        /// Publishes changed attributes and decides on a remote evaluation in one step, so overlapping changes are each
+        /// compared with the one published before them. The request starts afterwards and posts the latest attributes.
+        /// </summary>
+        private void ChangeAttributes(Func<JObject, JObject> change)
+        {
             JObject changed;
+            bool evaluate;
 
             lock (_attributesLock)
             {
-                changed = Attributes?.DeepClone() as JObject ?? new JObject();
-                changed.Remove(key);
+                changed = change(Attributes);
+                evaluate = _context.RemoteEval && ShouldTriggerRemoteEvaluation(changed);
+
                 Attributes = changed;
+                _previousAttributes = changed.DeepClone() as JObject;
             }
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(changed))
+            if (evaluate)
             {
                 TriggerRemoteEvaluationAsync(changed).ConfigureAwait(false);
             }
-
-            _previousAttributes = changed.DeepClone() as JObject;
-
-            RefreshStickyBuckets();
         }
 
         /// <inheritdoc />
