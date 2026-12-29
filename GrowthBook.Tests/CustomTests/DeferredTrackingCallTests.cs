@@ -355,6 +355,47 @@ public class DeferredTrackingCallTests : UnitTest
     }
 
     [Fact]
+    public void ACallThatFailsBeforeDisposalHasFinishedIsNotKept()
+    {
+        var repository = new SharedTrackingRepository();
+        var tracked = new List<string>();
+        var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JObject.FromObject(new { id = "user-1" }),
+            Features = new Dictionary<string, Feature> { ["experiment-feature"] = CreateExperimentFeature() },
+            FeatureRepository = repository
+        });
+
+        growthBook.EvalFeature("experiment-feature");
+
+        using var marking = new System.Threading.ManualResetEventSlim();
+        using var fail = new System.Threading.ManualResetEventSlim();
+
+        repository.FailuresLeft = 1;
+        repository.OnMark = () =>
+        {
+            marking.Set();
+            fail.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        };
+
+        var flush = System.Threading.Tasks.Task.Run(() => growthBook.SetTrackingCallback((_, _) => { }));
+
+        marking.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        repository.OnMark = null;
+        repository.OnCancel = () =>
+        {
+            fail.Set();
+            flush.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        };
+
+        growthBook.Dispose();
+        growthBook.SetTrackingCallback((experiment, _) => tracked.Add(experiment.Key));
+
+        repository.MarkAttempts.Should().HaveCount(1);
+        tracked.Should().BeEmpty();
+    }
+
+    [Fact]
     public void TheLogNamesTheExperimentButNotTheUser()
     {
         var logged = new List<(LogLevel Level, string Message, Exception Exception)>();
@@ -394,8 +435,10 @@ public class DeferredTrackingCallTests : UnitTest
         public List<string> MarkAttempts { get; } = new List<string>();
         public int FailuresLeft { get; set; }
         public bool FailsToCheck { get; set; }
+        public Action OnMark { get; set; }
+        public Action OnCancel { get; set; }
 
-        public void Cancel() { }
+        public void Cancel() => OnCancel?.Invoke();
         public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeatures(GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
         public System.Threading.Tasks.Task<IDictionary<string, Feature>> GetFeaturesWithContext(Context context, GrowthBookRetrievalOptions options = null, System.Threading.CancellationToken? cancellationToken = null) => System.Threading.Tasks.Task.FromResult<IDictionary<string, Feature>>(null);
         public bool HasIdenticalAssignment(string experimentKey, ExperimentAssignment assignment) => false;
@@ -405,6 +448,7 @@ public class DeferredTrackingCallTests : UnitTest
         public bool TryMarkAsTracked(string trackingKey)
         {
             MarkAttempts.Add(trackingKey);
+            OnMark?.Invoke();
 
             if (FailuresLeft > 0)
             {

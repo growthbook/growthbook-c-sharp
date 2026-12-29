@@ -302,6 +302,7 @@ namespace GrowthBook
                     lock (_deferredTrackingLock)
                     {
                         _deferredTrackingCalls.Clear();
+                        _disposedValue = true;
                     }
                     _tracked.Clear();
                     _subscribers.Clear();
