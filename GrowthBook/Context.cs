@@ -100,6 +100,10 @@ namespace GrowthBook
         /// <summary>
         /// Service for using sticky buckets.
         /// </summary>
+        /// <remarks>
+        /// When a shared feature repository pushes refreshed features, the instance loads their assignments on a
+        /// background thread, so the service has to be safe to call from more than one thread at once.
+        /// </remarks>
         public IStickyBucketService StickyBucketService { get; set; }
 
         /// <summary>

@@ -198,6 +198,9 @@ namespace GrowthBook.Api
 
         private async Task<bool> WriteCacheInOrder(IDictionary<string, Feature> features, string etag, bool? streamingSupported, long sequence, CancellationToken cancellationToken)
         {
+            var announcingCache = _cache as IAnnouncingFeatureCache;
+            FeatureRefresh toAnnounce = null;
+
             await _cacheState.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             try
@@ -207,7 +210,15 @@ namespace GrowthBook.Api
                     return false;
                 }
 
-                await _cache.RefreshWith(features, cancellationToken).ConfigureAwait(false);
+                if (announcingCache != null)
+                {
+                    toAnnounce = announcingCache.StoreWithoutAnnouncing(features);
+                }
+                else
+                {
+                    await _cache.RefreshWith(features, cancellationToken).ConfigureAwait(false);
+                }
+
                 _cacheState.CachedSequence = sequence;
                 _cacheState.StoredFeatureCount = features.Count;
 
@@ -220,32 +231,18 @@ namespace GrowthBook.Api
                 {
                     _cacheState.ETags.Put(_featuresApiEndpoint, etag);
                 }
-
-                return true;
             }
             finally
             {
                 _cacheState.Lock.Release();
             }
-        }
 
-        private void NotifyFeaturesStreamed(IDictionary<string, Feature> features)
-        {
-            var callback = _config?.OnFeaturesStreamed;
-
-            if (callback is null || features is null)
+            if (toAnnounce != null)
             {
-                return;
+                announcingCache.Announce(toAnnounce);
             }
 
-            try
-            {
-                callback(features);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "The handler for streamed features threw");
-            }
+            return true;
         }
 
         private void EnsureCorrectRefreshModeIsActive()
@@ -302,8 +299,6 @@ namespace GrowthBook.Api
 
                         if (features != null && await WriteCacheInOrder(features, null, null, sequence, _refreshWorkerCancellation.Token).ConfigureAwait(false))
                         {
-                            NotifyFeaturesStreamed(features);
-
                             _logger.LogInformation("Cache has been refreshed with server sent event features");
                         }
                     }
