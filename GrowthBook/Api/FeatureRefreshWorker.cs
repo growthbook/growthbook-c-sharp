@@ -92,8 +92,7 @@ namespace GrowthBook.Api
             (cache as FileBasedFeatureCache)?.EncryptWith(config.DecryptionKey);
             _cacheState = cache is null ? new CacheWriteState(config.EtagCacheSize) : CacheStates.GetValue(cache, _ => new CacheWriteState(config.EtagCacheSize));
 
-            var hostEndpoint = config.ApiHost;
-            var trimmedHostEndpoint = new string(hostEndpoint?.Reverse().SkipWhile(x => x == '/').Reverse().ToArray());
+            var trimmedHostEndpoint = ApiInfo.ResolveApiHost(config.ApiHost);
 
             _featuresApiEndpoint = $"{trimmedHostEndpoint}/api/features/{config.ClientKey}";
             _serverSentEventsApiEndpoint = $"{trimmedHostEndpoint}/sub/{config.ClientKey}";
