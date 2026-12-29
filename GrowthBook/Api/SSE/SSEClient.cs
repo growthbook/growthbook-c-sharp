@@ -137,6 +137,7 @@ namespace GrowthBook.Api.SSE
 
                         SetConnectionStatus(SSEConnectionStatus.Connected);
 
+                        using (cancellationToken.Register(response.Dispose))
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         using (var reader = new StreamReader(stream))
                         {
@@ -155,7 +156,7 @@ namespace GrowthBook.Api.SSE
                     // server can accept and close, hammering the API.
                     _logger.LogInformation("SSE stream was closed by the server, will attempt to reconnect");
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (Exception) when (cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogInformation("SSE connection was cancelled");
                     SetConnectionStatus(SSEConnectionStatus.Disconnected);
