@@ -256,11 +256,12 @@ public class StackExchangeRedisClient : IRedisCompatibleClient
 
 ```csharp
 context.StickyBucketService = new RedisStickyBucketService(
-    new StackExchangeRedisClient(connection.GetDatabase()),
-    prefix: "gb_sticky_");
+    new StackExchangeRedisClient(connection.GetDatabase()));
 ```
 
-Each user identifier is one key, `<prefix><attributeName>||<attributeValue>`. A document that cannot be read, or that names another identifier than its key, is skipped; a client that fails throws.
+Each user identifier is one key, `<prefix><attributeName>||<attributeValue>`. A document that cannot be read, or that names another identifier than its key, is skipped; a client that fails throws. A save replaces the whole document, as in the JavaScript SDK, so when two servers save for the same user at the same moment, the last one wins.
+
+The optional `prefix` argument keeps these keys apart from your own. Leave it out to share assignments with the JavaScript SDK: its Redis service has no prefix, so neither side would find the other's keys.
 
 **Redis Cluster.** All of a user's identifiers are read with one `MGET`, and Redis Cluster rejects a multi-key command whose keys are in different hash slots. A user with more than one identifier, such as `id` and `deviceId`, then gets an error instead of their assignments. Either put a hash tag in the prefix, so every key is hashed on it and lands in one slot:
 
@@ -268,7 +269,7 @@ Each user identifier is one key, `<prefix><attributeName>||<attributeValue>`. A 
 prefix: "{gb_sticky}:"
 ```
 
-This keeps all sticky bucket keys on one node. If that is too much for one node, read the keys one at a time in the adapter instead, at the cost of a round trip per identifier:
+This keeps all sticky bucket keys on one node. If that is too much for one node, or the JavaScript SDK shares the assignments, read the keys one at a time in the adapter instead, at the cost of a round trip per identifier:
 
 ```csharp
 public string[] MultiGet(string[] keys) =>

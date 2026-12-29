@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -125,6 +126,40 @@ public class RedisStickyBucketServiceTests
     }
 
     /// <summary>
+    /// The JavaScript SDK compares a value stored as something other than text by its JSON text. Read with the
+    /// machine's culture, 1.5 became "1,5", no longer matched its key, and the user lost their variation.
+    /// </summary>
+    [Theory]
+    [InlineData("1.5", "1.5")]
+    [InlineData("-1.5", "-1.5")]
+    [InlineData("42", "42")]
+    [InlineData("1.0", "1")]
+    [InlineData("1e21", "1e+21")]
+    [InlineData("true", "true")]
+    public void AValueStoredAsANumberOrBooleanIsReadAsJavaScriptWritesIt(string stored, string text)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        var redis = new FakeRedis();
+        redis.Values[$"id||{text}"] = $@"{{""attributeName"":""id"",""attributeValue"":{stored},""assignments"":{{""exp__0"":{stored}}}}}";
+
+        try
+        {
+            CultureInfo.CurrentCulture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+            CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator = ",";
+            CultureInfo.CurrentCulture.NumberFormat.NegativeSign = "\u2212";
+
+            var document = new RedisStickyBucketService(redis).GetAssignments("id", text);
+
+            document.Should().NotBeNull();
+            document.Assignments["exp__0"].Should().Be(text);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    /// <summary>
     /// An unreachable store throws rather than looking empty, so a caller does not replace what it holds with nothing.
     /// </summary>
     [Fact]
@@ -136,6 +171,26 @@ public class RedisStickyBucketServiceTests
         var service = new RedisStickyBucketService(redis);
 
         service.Invoking(s => s.GetAllAssignments(new[] { "id||user-1" })).Should().Throw<TimeoutException>();
+    }
+
+    /// <summary>
+    /// An adapter that swallows an error and answers with nothing must not look like a user without assignments: the
+    /// user was bucketed again and their stored document overwritten.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void AnAnswerWithoutOneValuePerKeyThrows(int? length)
+    {
+        var redis = Substitute.For<IRedisCompatibleClient>();
+        redis.MultiGet(Arg.Any<string[]>()).Returns(length is null ? null : new string[length.Value]);
+
+        var service = new RedisStickyBucketService(redis);
+
+        service.Invoking(s => s.GetAllAssignments(new[] { "id||user-1", "deviceId||device-9" })).Should().Throw<InvalidOperationException>()
+            .Which.Message.Should().NotContain("user-1");
     }
 
     [Fact]

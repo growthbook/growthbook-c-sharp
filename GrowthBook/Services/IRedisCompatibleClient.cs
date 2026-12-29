@@ -8,7 +8,7 @@ namespace GrowthBook.Services
     {
         /// <summary>
         /// Reads several keys at once, as <c>MGET</c>. Returns one value per key, in the same order, null where a key
-        /// does not exist.
+        /// does not exist. Throw when the read fails: an empty answer would read as a user without assignments.
         /// </summary>
         string[] MultiGet(string[] keys);
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using GrowthBook.Providers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -16,6 +17,8 @@ namespace GrowthBook.Services
     /// <remarks>
     /// A document that cannot be parsed, or that names another identifier than the key it was read from, is skipped.
     /// A client that fails throws, so a caller can tell an unreachable store from one that holds nothing.
+    /// As in the JavaScript SDK, a save replaces the whole document: of two servers saving for the same user at the
+    /// same moment, the last one wins.
     /// </remarks>
     public class RedisStickyBucketService : IStickyBucketService
     {
@@ -24,7 +27,8 @@ namespace GrowthBook.Services
 
         /// <param name="client">The Redis client to read and write through.</param>
         /// <param name="prefix">
-        /// Prepended to every key, to keep these apart from the application's own. On Redis Cluster, a hash tag such as
+        /// Prepended to every key, to keep these apart from the application's own. Leave it empty to share assignments
+        /// with the JavaScript SDK, whose Redis service has no prefix. On Redis Cluster, a hash tag such as
         /// <c>{gb_sticky}:</c> keeps a user's keys in one slot, which the multi-key read needs.
         /// </param>
         public RedisStickyBucketService(IRedisCompatibleClient client, string prefix = "")
@@ -50,9 +54,15 @@ namespace GrowthBook.Services
                 return documents;
             }
 
-            var values = _client.MultiGet(identifiers.Select(identifier => _prefix + identifier).ToArray()) ?? Array.Empty<string>();
+            var values = _client.MultiGet(identifiers.Select(identifier => _prefix + identifier).ToArray());
 
-            for (var i = 0; i < identifiers.Length && i < values.Length; i++)
+            // Taken as "nothing stored", such an answer would re-bucket the user and overwrite their document.
+            if (values?.Length != identifiers.Length)
+            {
+                throw new InvalidOperationException($"{nameof(IRedisCompatibleClient.MultiGet)} returned {values?.Length.ToString() ?? "null"} for {identifiers.Length} key(s), expected one value per key");
+            }
+
+            for (var i = 0; i < identifiers.Length; i++)
             {
                 var document = Parse(values[i]);
 
@@ -104,14 +114,31 @@ namespace GrowthBook.Services
 
                     var parsed = assignments.Properties()
                         .Where(property => property.Value.Type != JTokenType.Null)
-                        .ToDictionary(property => property.Name, property => property.Value.ToString());
+                        .ToDictionary(property => property.Name, property => TextOf(property.Value));
 
-                    return new StickyAssignmentsDocument(name.ToString(), attributeValue.ToString(), parsed);
+                    return new StickyAssignmentsDocument(name.ToString(), TextOf(attributeValue), parsed);
                 }
             }
             catch (JsonException)
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// The text JavaScript gives a value, whatever the machine's culture: <c>1.5</c> is never <c>1,5</c>.
+        /// </summary>
+        private static string TextOf(JToken value)
+        {
+            switch (value.Type)
+            {
+                case JTokenType.Integer:
+                case JTokenType.Float:
+                    return ConditionEvaluationProvider.JavaScriptNumberText(ConditionEvaluationProvider.DoubleValue(value));
+                case JTokenType.Boolean:
+                    return value.Value<bool>() ? "true" : "false";
+                default:
+                    return value.ToString();
             }
         }
     }
