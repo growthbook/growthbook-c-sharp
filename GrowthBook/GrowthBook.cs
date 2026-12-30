@@ -302,7 +302,7 @@ namespace GrowthBook
                 if (disposing)
                 {
                     Attributes = null;
-                    Features.Clear();
+                    Features = new Dictionary<string, Feature>();
                     ForcedVariations = null;
                     _trackingCallback = null;
                     _assigned.Clear();
@@ -869,7 +869,7 @@ namespace GrowthBook
         /// </remarks>
         private void AdoptPayload(FeaturePayload payload)
         {
-            Volatile.Write(ref _loaded, new FeaturePayload(new Dictionary<string, Feature>(payload.Features), payload.ContextualBandits));
+            Volatile.Write(ref _loaded, payload);
         }
 
         /// <summary>

@@ -1088,8 +1088,8 @@ public class ContextualBanditPayloadTests
     }
 
     /// <summary>
-    /// The published dictionary belongs to every instance built on the repository. Adopting it by
-    /// reference means disposing one instance clears it for all of them.
+    /// The published dictionary belongs to every instance built on the repository. Instances see what the
+    /// repository changes in it, and disposing one instance must not clear it for all of them.
     /// </summary>
     [Fact]
     public async Task DisposingOneInstanceDoesNotEmptyThePublishedPayload()
@@ -1108,6 +1108,9 @@ public class ContextualBanditPayloadTests
 
         await first.LoadFeatures();
         await second.LoadFeatures();
+
+        published.Features["added-later"] = new Feature();
+        second.Features.Should().ContainKey("added-later");
 
         first.Dispose();
 
