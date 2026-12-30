@@ -9,9 +9,9 @@ namespace GrowthBook
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBookFeatureCache"/> on purpose. This library targets netstandard2.0,
     /// which has no default interface members, so adding one to an existing public interface would break every
-    /// consumer that implements it. <see cref="Api.InMemoryFeatureCache"/> implements this alongside, and the SDK
-    /// asks for it with a type check - a cache written before bandits existed keeps compiling and simply serves no
-    /// definitions.
+    /// consumer that implements it. <see cref="Api.InMemoryFeatureCache"/> and
+    /// <see cref="Api.FileBasedFeatureCache"/> implement this alongside, and the SDK asks for it with a type check -
+    /// a cache written before bandits existed keeps compiling and simply serves no definitions.
     /// <para>
     /// That is the whole reason this interface exists rather than the two halves being stored side by side. A cache
     /// holding features alone cannot say which payload they came from, so any attempt to pair them afterwards with

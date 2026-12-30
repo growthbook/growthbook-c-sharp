@@ -259,7 +259,7 @@ var growthBook = new GrowthBook.GrowthBook(new Context
 });
 ```
 
-When the cache is set as `Context.FeatureCache` and there is a `Context.DecryptionKey`, the file is encrypted with that key. Without one it holds the features as plain text.
+When the cache is set as `Context.FeatureCache` and there is a `Context.DecryptionKey`, the file is encrypted with that key. Without one it holds the features as plain text. Contextual bandits are kept in the same file.
 
 ### Custom cache (e.g. Redis)
 
