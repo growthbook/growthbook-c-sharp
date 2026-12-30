@@ -24,7 +24,7 @@ namespace GrowthBook.Utilities
 
             if (!(definitions is JObject byKey))
             {
-                logger.LogWarning("Ignored the interleavings in the payload: expected an object keyed by experiment, found {TokenType}", definitions.Type);
+                logger?.LogWarning("Ignored the interleavings in the payload: expected an object keyed by experiment, found {TokenType}", definitions.Type);
 
                 return null;
             }
@@ -40,7 +40,8 @@ namespace GrowthBook.Utilities
                 }
                 catch (Exception ex)
                 {
-                    logger.LogWarning(ex, "Ignored interleaving '{InterleavingKey}': its definition does not fit the expected shape", property.Name);
+                    // The exception's message can quote the value, which may have arrived encrypted, so only its type is logged.
+                    logger?.LogWarning("Ignored interleaving '{InterleavingKey}': its definition does not fit the expected shape ({ExceptionType})", property.Name, ex.GetType().Name);
                 }
             }
 
@@ -91,7 +92,8 @@ namespace GrowthBook.Utilities
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Left out interleaving '{InterleavingKey}': a ranker's config does not decode into {ConfigType}", key, typeof(TConfig).Name);
+                    // Not the exception itself: the one inside it can quote the config, which may have arrived encrypted.
+                    logger.LogError("Left out an interleaving. {Reason}", ex.Message);
                 }
             }
 

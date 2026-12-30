@@ -122,6 +122,33 @@ public class InterleaveTests
         parsed.Interleavings.Should().BeNull();
     }
 
+    /// <summary>
+    /// Json.NET quotes the value it could not convert, or the path to where it stopped. Definitions can arrive
+    /// encrypted, so neither may reach the log.
+    /// </summary>
+    [Theory]
+    [InlineData(@"{ ""search"": { ""variations"": ""synthetic-secret"" } }")]
+    [InlineData(@"{ ""synthetic-secret"": x }")]
+    public void AnEncryptedDefinitionThatCannotBeReadDoesNotReachTheLog(string interleavings)
+    {
+        var logger = new CapturingLogger();
+
+        Parse(@"{ ""features"": " + Flag + @", ""encryptedInterleavings"": """ + Encrypt(interleavings) + @""" }", logger).Features.Should().ContainKey("$interleave:search");
+
+        logger.Warnings.Should().ContainSingle(message => message.Contains("Exception)")).Which.Should().NotContain("synthetic-secret");
+    }
+
+    [Fact]
+    public void ARankerConfigThatDoesNotDecodeDoesNotReachTheLog()
+    {
+        var logger = new CapturingLogger();
+        var parsed = Parse(Payload.Replace(@"""list"": ""popular""", @"""list"": ""synthetic-secret"""));
+
+        global::GrowthBook.Utilities.InterleavingUtilities.GetRankers<Dictionary<string, int>>(new FeaturePayload(parsed.Features, null, parsed.Interleavings), logger).Should().BeEmpty();
+
+        logger.Warnings.Should().ContainSingle().Which.Should().Contain("ranker 'popular' of interleaving 'search'").And.NotContain("synthetic-secret");
+    }
+
     [Fact]
     public void ADefinitionThatDoesNotFitCostsOnlyItsOwnExperiment()
     {
@@ -798,8 +825,8 @@ public class InterleaveTests
         return client;
     }
 
-    private static HttpClientExtensions.ParsedPayload Parse(string json) =>
-        HttpClientExtensions.ParsePayloadFrom(json, NullLogger<FeatureRefreshWorker>.Instance,
+    private static HttpClientExtensions.ParsedPayload Parse(string json, ILogger logger = null) =>
+        HttpClientExtensions.ParsePayloadFrom(json, logger ?? NullLogger<FeatureRefreshWorker>.Instance,
             new GrowthBookConfigurationOptions { DecryptionKey = DecryptionKey });
 
     private static string Encrypt(string plaintext)
@@ -828,9 +855,9 @@ public class InterleaveTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
         {
-            if (logLevel == LogLevel.Warning)
+            if (logLevel >= LogLevel.Warning)
             {
-                Warnings.Add(formatter(state, exception));
+                Warnings.Add(formatter(state, exception) + exception);
             }
         }
     }

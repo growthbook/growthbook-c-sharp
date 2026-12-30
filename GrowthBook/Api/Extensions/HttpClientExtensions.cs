@@ -191,7 +191,8 @@ namespace GrowthBook.Api.Extensions
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to decrypt the interleavings from the API response, continuing without them");
+                // A parser's message can quote the decrypted text, so only its type is logged.
+                logger.LogError(ex is JsonException ? null : ex, "Failed to decrypt the interleavings from the API response ({ExceptionType}), continuing without them", ex.GetType().Name);
 
                 return null;
             }
