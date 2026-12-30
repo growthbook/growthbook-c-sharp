@@ -801,6 +801,20 @@ public class ContextualBanditPayloadTests
         logger.Warnings.Where(message => message.Contains("cb-bandit")).Should().BeEmpty("no user is bucketed, with equal weights or any others");
     }
 
+    [Fact]
+    public void ALeafConditionThatCannotBeEvaluatedDoesNotReachTheLog()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits.Replace(@"""condition"": {}", @"""condition"": { ""id"": { ""$exists"": ""synthetic-secret"" } }"));
+        var logger = new CapturingLogger();
+
+        using var growthBook = CreateLogged(payload, logger);
+
+        growthBook.EvalFeature("bandit-feature").ExperimentResult.LeafId.Should().Be(ContextualBandit.FallbackLeafId);
+
+        logger.Warnings.Should().Contain(message => message.Contains("leaf selection failed"));
+        string.Join("\n", logger.Warnings).Should().NotContain("synthetic-secret");
+    }
+
     private static GrowthBook CreateLogged(PayloadShape payload, CapturingLogger logger)
     {
         var loggerFactory = Substitute.For<ILoggerFactory>();
@@ -815,7 +829,7 @@ public class ContextualBanditPayloadTests
         });
     }
 
-    private sealed class CapturingLogger : ILogger<FeatureRefreshWorker>
+    internal sealed class CapturingLogger : ILogger<FeatureRefreshWorker>
     {
         public List<string> Warnings { get; } = new List<string>();
 
@@ -825,9 +839,9 @@ public class ContextualBanditPayloadTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
         {
-            if (logLevel == LogLevel.Warning)
+            if (logLevel >= LogLevel.Warning)
             {
-                Warnings.Add(formatter(state, exception));
+                Warnings.Add(formatter(state, exception) + exception);
             }
         }
     }

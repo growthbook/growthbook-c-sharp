@@ -331,7 +331,8 @@ namespace GrowthBook.Providers
                 // The whole selection is abandoned rather than the offending leaf skipped. Skipping would let a later
                 // leaf win that the reference SDKs never reach, so the same user would be bucketed on different
                 // weights depending on which SDK evaluated them. Falling back is the one answer they all agree on.
-                _logger.LogWarning(ex, "Contextual bandit leaf selection failed, falling back to the rule's own weights");
+                // The message can quote a value from the condition, which may have arrived encrypted, so only its type is logged.
+                _logger.LogWarning("Contextual bandit leaf selection failed ({ExceptionType}), falling back to the rule's own weights", ex.GetType().Name);
             }
 
             return null;
