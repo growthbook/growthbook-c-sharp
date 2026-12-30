@@ -10,6 +10,7 @@ using System.IO;
 using GrowthBook.Extensions;
 using GrowthBook.Utilities;
 using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using System.Linq;
 using GrowthBook.Exceptions;
@@ -18,6 +19,7 @@ namespace GrowthBook.Api.Extensions
 {
     public static class HttpClientExtensions
     {
+        [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
         private sealed class FeaturesResponse
         {
             public int FeatureCount => Features?.Count ?? 0;

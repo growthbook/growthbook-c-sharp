@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
+using GrowthBook.Api.Extensions;
 using GrowthBook.Utilities;
 using Newtonsoft.Json;
 using Xunit;
@@ -614,6 +615,31 @@ public class FileBasedFeatureCacheJsonDefaultsTests
         {
             JsonConvert.DefaultSettings = defaults;
             Directory.Delete(path, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheSectionsOfAnApiPayloadAreFoundWhateverTheApplicationsJsonDefaultsAre()
+    {
+        var options = new GrowthBookConfigurationOptions { DecryptionKey = "Zvwv/+uhpFDznZ6SX28Yjg==" };
+        var features = CryptographyUtilities.Encrypt(@"{ ""flag"": {} }", options.DecryptionKey);
+        var defaults = JsonConvert.DefaultSettings;
+
+        try
+        {
+            JsonConvert.DefaultSettings = () => new JsonSerializerSettings { ContractResolver = new Newtonsoft.Json.Serialization.DefaultContractResolver { NamingStrategy = new Newtonsoft.Json.Serialization.SnakeCaseNamingStrategy() } };
+
+            var payload = HttpClientExtensions.ParsePayloadFrom(
+                $@"{{ ""encryptedFeatures"": ""{features}"", ""contextualBandits"": {{ ""cb"": {{ ""banditVersion"": 7 }} }} }}",
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                options);
+
+            payload.Features.Keys.Should().Equal("flag");
+            payload.ContextualBandits["cb"].BanditVersion.Should().Be(7);
+        }
+        finally
+        {
+            JsonConvert.DefaultSettings = defaults;
         }
     }
 }
