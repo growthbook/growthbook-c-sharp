@@ -801,6 +801,20 @@ public class ContextualBanditPayloadTests
         logger.Warnings.Where(message => message.Contains("cb-bandit")).Should().BeEmpty("no user is bucketed, with equal weights or any others");
     }
 
+    [Fact]
+    public void ALeafConditionThatCannotBeEvaluatedDoesNotReachTheLog()
+    {
+        var payload = JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits.Replace(@"""condition"": {}", @"""condition"": { ""id"": { ""$exists"": ""synthetic-secret"" } }"));
+        var logger = new CapturingLogger();
+
+        using var growthBook = CreateLogged(payload, logger);
+
+        growthBook.EvalFeature("bandit-feature").ExperimentResult.LeafId.Should().Be(ContextualBandit.FallbackLeafId);
+
+        logger.Warnings.Should().Contain(message => message.Contains("leaf selection failed"));
+        string.Join("\n", logger.Warnings).Should().NotContain("synthetic-secret");
+    }
+
     private static GrowthBook CreateLogged(PayloadShape payload, CapturingLogger logger)
     {
         var loggerFactory = Substitute.For<ILoggerFactory>();
@@ -815,7 +829,7 @@ public class ContextualBanditPayloadTests
         });
     }
 
-    private sealed class CapturingLogger : ILogger<FeatureRefreshWorker>
+    internal sealed class CapturingLogger : ILogger<FeatureRefreshWorker>
     {
         public List<string> Warnings { get; } = new List<string>();
 
@@ -825,9 +839,9 @@ public class ContextualBanditPayloadTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
         {
-            if (logLevel == LogLevel.Warning)
+            if (logLevel >= LogLevel.Warning)
             {
-                Warnings.Add(formatter(state, exception));
+                Warnings.Add(formatter(state, exception) + exception);
             }
         }
     }
@@ -937,6 +951,53 @@ public class ContextualBanditPayloadTests
         result.ContextualBandits.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task ACacheThatLostThePayloadStillServesWhatAWaitedRefreshFetched(bool readsNull, int fetchedCount)
+    {
+        var cache = Substitute.For<IGrowthBookFeatureCache, IGrowthBookPayloadCache>();
+        cache.IsCacheExpired.Returns(true);
+        ((IGrowthBookPayloadCache)cache).GetPayload().ReturnsForAnyArgs(readsNull ? null : new FeaturePayload(new Dictionary<string, Feature>(), null));
+
+        var worker = Substitute.For<IGrowthBookFeatureRefreshWorker>();
+        var fetched = Enumerable.Range(0, fetchedCount).ToDictionary(i => $"flag-{i}", i => new Feature());
+        worker.RefreshCacheFromApi().ReturnsForAnyArgs(fetched);
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, worker).GetPayload();
+
+        payload.Features.Should().BeSameAs(fetched, "the API answered, even though the cache's store is down");
+    }
+
+    [Fact]
+    public async Task ALoadThatDidNotWaitFailsWhenThePayloadCannotBeRead()
+    {
+        var cache = Substitute.For<IGrowthBookFeatureCache, IGrowthBookPayloadCache>();
+        ((IGrowthBookPayloadCache)cache).GetPayload().ReturnsForAnyArgs((FeaturePayload)null);
+        cache.GetFeatures().ReturnsForAnyArgs(new Dictionary<string, Feature>());
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, Substitute.For<IGrowthBookFeatureRefreshWorker>()).GetPayload();
+
+        payload.Should().BeNull("a payload without features would turn every flag off");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APayloadWithoutFeaturesKeepsItsDefinitions(bool waitsForARefresh)
+    {
+        var cache = new InMemoryFeatureCache(60);
+        await cache.RefreshWith(new FeaturePayload(new Dictionary<string, Feature>(), JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits).ContextualBandits));
+
+        var worker = Substitute.For<IGrowthBookFeatureRefreshWorker>();
+        worker.RefreshCacheFromApi().ReturnsForAnyArgs(new Dictionary<string, Feature>());
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, worker).GetPayload(new GrowthBookRetrievalOptions { ForceRefresh = waitsForARefresh });
+
+        payload.ContextualBandits.Should().ContainKey("cb-bandit");
+    }
+
     /// <summary>
     /// The built-in cache can hold a payload whole, so it is the one place the pair is known rather than inferred.
     /// A refresh carrying features alone has to retire the definitions stored beside them.
@@ -1027,8 +1088,8 @@ public class ContextualBanditPayloadTests
     }
 
     /// <summary>
-    /// The published dictionary belongs to every instance built on the repository. Adopting it by
-    /// reference means disposing one instance clears it for all of them.
+    /// The published dictionary belongs to every instance built on the repository. Instances see what the
+    /// repository changes in it, and disposing one instance must not clear it for all of them.
     /// </summary>
     [Fact]
     public async Task DisposingOneInstanceDoesNotEmptyThePublishedPayload()
@@ -1047,6 +1108,9 @@ public class ContextualBanditPayloadTests
 
         await first.LoadFeatures();
         await second.LoadFeatures();
+
+        published.Features["added-later"] = new Feature();
+        second.Features.Should().ContainKey("added-later");
 
         first.Dispose();
 

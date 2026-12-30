@@ -23,7 +23,7 @@ namespace GrowthBook.Utilities
 
             if (!(definitions is JObject byReference))
             {
-                logger.LogWarning("Ignored the contextual bandits in the payload: expected an object keyed by reference, found {TokenType}", definitions.Type);
+                logger?.LogWarning("Ignored the contextual bandits in the payload: expected an object keyed by reference, found {TokenType}", definitions.Type);
 
                 return null;
             }
@@ -39,7 +39,8 @@ namespace GrowthBook.Utilities
                 }
                 catch (Exception ex)
                 {
-                    logger.LogWarning(ex, "Ignored contextual bandit '{ContextualBanditRef}': its definition does not fit the expected shape, so the rules referencing it use their own weights", property.Name);
+                    // The exception's message can quote the value, which may have arrived encrypted, so only its type is logged.
+                    logger?.LogWarning("Ignored contextual bandit '{ContextualBanditRef}': its definition does not fit the expected shape ({ExceptionType}), so the rules referencing it use their own weights", property.Name, ex.GetType().Name);
                 }
             }
 

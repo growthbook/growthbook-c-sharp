@@ -5,6 +5,7 @@ using System.Text;
 using FluentAssertions;
 using GrowthBook.Api;
 using GrowthBook.Api.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -81,8 +82,26 @@ public class ContextualBanditParsingTests
         AssertTheLeafMatchesAUserWithThatTimestamp(parsed);
     }
 
-    private static HttpClientExtensions.ParsedPayload Parse(string json) =>
-        HttpClientExtensions.ParsePayloadFrom(json, NullLogger<FeatureRefreshWorker>.Instance,
+    /// <summary>
+    /// Json.NET quotes the value it could not convert, or the path to where it stopped. Definitions can arrive
+    /// encrypted, so neither may reach the log.
+    /// </summary>
+    [Theory]
+    [InlineData(@"{ ""cb-bandit"": { ""banditVersion"": ""synthetic-secret"" } }")]
+    [InlineData(@"{ ""synthetic-secret"": x }")]
+    public void AnEncryptedDefinitionThatCannotBeReadDoesNotReachTheLog(string bandits)
+    {
+        var logger = new ContextualBanditPayloadTests.CapturingLogger();
+
+        var parsed = Parse(@"{ ""features"": " + Features + @", ""encryptedContextualBandits"": """ + Encrypt(bandits) + @""" }", logger);
+
+        parsed.Features.Should().ContainKey("bandit-feature");
+        logger.Warnings.Should().Contain(message => message.Contains("Exception)"), "the failure is still reported");
+        string.Join("\n", logger.Warnings).Should().NotContain("synthetic-secret");
+    }
+
+    private static HttpClientExtensions.ParsedPayload Parse(string json, ILogger logger = null) =>
+        HttpClientExtensions.ParsePayloadFrom(json, logger ?? NullLogger<FeatureRefreshWorker>.Instance,
             new GrowthBookConfigurationOptions { DecryptionKey = DecryptionKey });
 
     private static void AssertTimestampIsAString(HttpClientExtensions.ParsedPayload parsed)

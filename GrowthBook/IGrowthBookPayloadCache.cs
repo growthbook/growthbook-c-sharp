@@ -10,9 +10,9 @@ namespace GrowthBook
     /// <remarks>
     /// Kept separate from <see cref="IGrowthBookFeatureCache"/> on purpose. This library targets netstandard2.0,
     /// which has no default interface members, so adding one to an existing public interface would break every
-    /// consumer that implements it. <see cref="Api.InMemoryFeatureCache"/> implements this alongside, and the SDK
-    /// asks for it with a type check - a cache written before bandits existed keeps compiling and simply serves no
-    /// definitions.
+    /// consumer that implements it. <see cref="Api.InMemoryFeatureCache"/> and
+    /// <see cref="Api.FileBasedFeatureCache"/> implement this alongside, and the SDK asks for it with a type check -
+    /// a cache written before bandits existed keeps compiling and simply serves no definitions.
     /// <para>
     /// That is the whole reason this interface exists rather than the two halves being stored side by side. A cache
     /// holding features alone cannot say which payload they came from, so any attempt to pair them afterwards with
@@ -28,11 +28,12 @@ namespace GrowthBook
         /// features beside the previous one's definitions.
         /// </summary>
         /// <param name="cancellationToken">Used to monitor whether the retrieval action should be cancelled.</param>
-        /// <returns>A <see cref="Task"/> that represents the retrieval action.</returns>
+        /// <returns>The payload, or null, with a feature count of 0, when there is none or it cannot be read.</returns>
         Task<FeaturePayload> GetPayload(CancellationToken? cancellationToken = null);
 
         /// <summary>
-        /// Replaces the cached payload with the one supplied, features and definitions together.
+        /// Replaces the cached payload with the one supplied, features and definitions together. A cache that cannot
+        /// store it should throw, or hold nothing from then on: a load that waited for the API serves what it holds.
         /// </summary>
         /// <param name="payload">The payload to cache.</param>
         /// <param name="cancellationToken">Used to monitor whether the cache action should be cancelled.</param>

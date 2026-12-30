@@ -10,6 +10,7 @@ using System.IO;
 using GrowthBook.Extensions;
 using GrowthBook.Utilities;
 using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using System.Linq;
 using GrowthBook.Exceptions;
@@ -18,6 +19,7 @@ namespace GrowthBook.Api.Extensions
 {
     public static class HttpClientExtensions
     {
+        [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
         private sealed class FeaturesResponse
         {
             public int FeatureCount => Features?.Count ?? 0;
@@ -217,7 +219,8 @@ namespace GrowthBook.Api.Extensions
             {
                 // A payload we can't decrypt must not cost the caller their features, so the bandits are dropped and
                 // every rule referencing one falls back to its own marginal weights.
-                logger.LogError(ex, "Failed to decrypt the contextual bandits from the API response, continuing without them");
+                // A parser's message can quote the decrypted text, so only its type is logged.
+                logger.LogError(ex is JsonException ? null : ex, "Failed to decrypt the contextual bandits from the API response ({ExceptionType}), continuing without them", ex.GetType().Name);
 
                 return null;
             }
