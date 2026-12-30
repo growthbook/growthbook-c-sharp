@@ -536,9 +536,10 @@ namespace GrowthBook.Utilities
                 case ushort _:
                 case byte _:
                     return Convert.ToString(item, CultureInfo.InvariantCulture);
-                case double _:
-                case float _:
-                    var number = Convert.ToDouble(item, CultureInfo.InvariantCulture);
+                case float single:
+                    // Widening 0.1f gives 0.10000000149011612, so the double is read from the float's own digits.
+                    return ItemId(double.Parse(single.ToString("R", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture));
+                case double number:
                     return double.IsNaN(number) ? null : ConditionEvaluationProvider.JavaScriptNumberText(number);
                 case decimal exact:
                     return DecimalId(exact);
@@ -572,8 +573,8 @@ namespace GrowthBook.Utilities
                     return null;
                 case JTokenType.Integer when !(value.Value is Enum):
                     return Convert.ToString(value.Value, CultureInfo.InvariantCulture);
-                case JTokenType.Float when value.Value is decimal exact:
-                    return DecimalId(exact);
+                case JTokenType.Float when value.Value is decimal || value.Value is float:
+                    return ItemId(value.Value);
                 default:
                     return JavaScriptText(value);
             }

@@ -659,6 +659,18 @@ public class InterleaveTests
         global::GrowthBook.Utilities.Interleaver.DefaultItemId<JToken>()(new JObject { ["id"] = value }).Should().Be(id);
     }
 
+    [Theory]
+    [InlineData(0.1f, "0.1")]
+    [InlineData(16777216f, "16777216")]
+    [InlineData(1e-7f, "1e-7")]
+    [InlineData(float.NaN, null)]
+    public void AFloatIdKeepsItsOwnDigits(float value, string id)
+    {
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<float>()(value).Should().Be(id);
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<object>()(new { Id = value }).Should().Be(id);
+        global::GrowthBook.Utilities.Interleaver.DefaultItemId<JToken>()(new JObject { ["id"] = value }).Should().Be(id);
+    }
+
     [Fact]
     public async Task DecimalIdsBeyondDoublePrecisionStayDistinct()
     {
