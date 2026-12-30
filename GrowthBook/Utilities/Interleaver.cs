@@ -507,7 +507,7 @@ namespace GrowthBook.Utilities
         private static readonly ConcurrentDictionary<Type, Func<object, string>> MemberIds = new ConcurrentDictionary<Type, Func<object, string>>();
 
         /// <summary>
-        /// The id of an item that carries its own: a string or integer, a JSON value or object with an <c>id</c>, or
+        /// The id of an item that carries its own: a string, number or GUID, a JSON value or object with an <c>id</c>, or
         /// an object with an <c>Id</c> property or field. Null when it has none.
         /// </summary>
         internal static Func<T, string> DefaultItemId<T>() => item => ItemId(item);

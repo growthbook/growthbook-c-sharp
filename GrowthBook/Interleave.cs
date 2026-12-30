@@ -61,8 +61,9 @@ namespace GrowthBook
         public bool Enabled { get; set; } = true;
 
         /// <summary>
-        /// Returns an item's id, which must not be empty. Can be left null for strings and numbers, which are their
-        /// own ids, for JSON objects with an <c>id</c>, and for types with an <c>Id</c> property or field.
+        /// Returns an item's id, which must not be empty. Can be left null for strings, numbers and GUIDs, which are
+        /// their own ids, for Json.NET objects with an <c>id</c>, and for types with an <c>Id</c> property or field of
+        /// such a kind. An enum or an id type of your own needs it.
         /// </summary>
         public Func<T, string> GetItemId { get; set; }
 

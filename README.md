@@ -251,7 +251,7 @@ Render(result.Result);   // show it in this order, without re-sorting or filteri
 analytics.Track("Product Clicked", result.GetEventProperties(clicked.Id.ToString()));
 ```
 
-Each ranker's JSON config is decoded into the config type. Items need an id: strings and numbers are their own, JSON objects and types with an `Id` property use it, and `GetItemId` covers anything else. For `GrowthBookClient`, pass the user's context: `client.InterleaveAsync(options, userContext)`.
+Each ranker's JSON config is decoded into the config type. Items need an id: strings, numbers and GUIDs are their own, Json.NET objects use their `id`, and other types an `Id` property of such a kind. Set `GetItemId` for anything else, such as an enum or your own id type. For `GrowthBookClient`, pass the user's context: `client.InterleaveAsync(options, userContext)`.
 
 Exposures go to `Context.InterleaveExposureCallback`, or `Options.InterleaveExposureCallback` for `GrowthBookClient`, once per interleaved impression. Send them to your analytics system with the engagement events.
 
