@@ -951,6 +951,53 @@ public class ContextualBanditPayloadTests
         result.ContextualBandits.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task ACacheThatLostThePayloadStillServesWhatAWaitedRefreshFetched(bool readsNull, int fetchedCount)
+    {
+        var cache = Substitute.For<IGrowthBookFeatureCache, IGrowthBookPayloadCache>();
+        cache.IsCacheExpired.Returns(true);
+        ((IGrowthBookPayloadCache)cache).GetPayload().ReturnsForAnyArgs(readsNull ? null : new FeaturePayload(new Dictionary<string, Feature>(), null));
+
+        var worker = Substitute.For<IGrowthBookFeatureRefreshWorker>();
+        var fetched = Enumerable.Range(0, fetchedCount).ToDictionary(i => $"flag-{i}", i => new Feature());
+        worker.RefreshCacheFromApi().ReturnsForAnyArgs(fetched);
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, worker).GetPayload();
+
+        payload.Features.Should().BeSameAs(fetched, "the API answered, even though the cache's store is down");
+    }
+
+    [Fact]
+    public async Task ALoadThatDidNotWaitFailsWhenThePayloadCannotBeRead()
+    {
+        var cache = Substitute.For<IGrowthBookFeatureCache, IGrowthBookPayloadCache>();
+        ((IGrowthBookPayloadCache)cache).GetPayload().ReturnsForAnyArgs((FeaturePayload)null);
+        cache.GetFeatures().ReturnsForAnyArgs(new Dictionary<string, Feature>());
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, Substitute.For<IGrowthBookFeatureRefreshWorker>()).GetPayload();
+
+        payload.Should().BeNull("a payload without features would turn every flag off");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APayloadWithoutFeaturesKeepsItsDefinitions(bool waitsForARefresh)
+    {
+        var cache = new InMemoryFeatureCache(60);
+        await cache.RefreshWith(new FeaturePayload(new Dictionary<string, Feature>(), JsonConvert.DeserializeObject<PayloadShape>(PayloadWithBandits).ContextualBandits));
+
+        var worker = Substitute.For<IGrowthBookFeatureRefreshWorker>();
+        worker.RefreshCacheFromApi().ReturnsForAnyArgs(new Dictionary<string, Feature>());
+
+        var payload = await new FeatureRepository(NullLogger<FeatureRepository>.Instance, cache, worker).GetPayload(new GrowthBookRetrievalOptions { ForceRefresh = waitsForARefresh });
+
+        payload.ContextualBandits.Should().ContainKey("cb-bandit");
+    }
+
     /// <summary>
     /// The built-in cache can hold a payload whole, so it is the one place the pair is known rather than inferred.
     /// A refresh carrying features alone has to retire the definitions stored beside them.

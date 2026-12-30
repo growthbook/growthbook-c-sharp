@@ -49,7 +49,15 @@ namespace GrowthBook.Api
 
             if (_cache is IGrowthBookPayloadCache payloadCache)
             {
-                return await payloadCache.GetPayload(cancellationToken).ConfigureAwait(false);
+                var payload = await payloadCache.GetPayload(cancellationToken).ConfigureAwait(false);
+
+                // A cache whose store is down holds nothing, although the API has just answered.
+                if (refresh.Waited && (payload?.Features is null || (payload.Features.Count == 0 && refresh.Features.Count > 0)))
+                {
+                    return new FeaturePayload(refresh.Features, null);
+                }
+
+                return payload;
             }
 
             if (refresh.Waited)
