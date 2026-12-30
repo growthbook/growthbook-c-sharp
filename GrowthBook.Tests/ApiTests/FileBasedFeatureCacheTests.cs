@@ -444,7 +444,9 @@ public class FileBasedFeatureCacheTests : IDisposable
             ""key"": ""bandit-exp"", ""hashAttribute"": ""id"", ""coverage"": 1, ""weights"": [ 0, 1 ],
             ""contextualBanditRef"": ""cb-bandit"", ""contextualVariations"": [ ""control"", ""treatment"" ] } ] } },
         ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7, ""contexts"": [
-            { ""leafId"": 3, ""condition"": { ""since"": ""2024-01-01T00:00:00.000Z"" }, ""weights"": [ 1, 0 ] } ] } } }";
+            { ""leafId"": 3, ""condition"": { ""since"": ""2024-01-01T00:00:00.000Z"" }, ""weights"": [ 1, 0 ] } ] } },
+        ""interleavings"": { ""search"": { ""trackingKey"": ""search-tk"", ""hashAttribute"": ""id"", ""seed"": ""s"",
+            ""variations"": [ { ""key"": ""a"", ""config"": { ""since"": ""2024-01-01T00:00:00.000Z"" } }, { ""key"": ""b"" } ] } } }";
 
     private static FeaturePayload BanditPayload()
     {
@@ -452,7 +454,8 @@ public class FileBasedFeatureCacheTests : IDisposable
 
         return new FeaturePayload(
             json["features"].ToObject<Dictionary<string, Feature>>(),
-            json["contextualBandits"].ToObject<Dictionary<string, ContextualBanditDefinition>>());
+            json["contextualBandits"].ToObject<Dictionary<string, ContextualBanditDefinition>>(),
+            json["interleavings"].ToObject<Dictionary<string, InterleavingDefinition>>());
     }
 
     /// <summary>
@@ -478,6 +481,7 @@ public class FileBasedFeatureCacheTests : IDisposable
         result.VariationId.Should().Be(0);
         result.LeafId.Should().Be(3);
         result.BanditVersion.Should().Be(7);
+        JsonConvert.SerializeObject(payload.Interleavings).Should().Be(JsonConvert.SerializeObject(BanditPayload().Interleavings));
         File.ReadAllText(CacheFile).Contains("cb-bandit").Should().Be(decryptionKey is null);
     }
 
@@ -486,16 +490,16 @@ public class FileBasedFeatureCacheTests : IDisposable
     {
         await _cache.RefreshWith(BanditPayload());
         await _cache.RefreshWith(_availableFeatures);
-        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
-        (await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath).GetPayload()).ContextualBandits.Should().BeNull();
+        (await _cache.GetPayload()).Should().Match<FeaturePayload>(x => x.ContextualBandits == null && x.Interleavings == null);
+        (await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath).GetPayload()).Should().Match<FeaturePayload>(x => x.ContextualBandits == null && x.Interleavings == null);
 
         await _cache.RefreshWith(BanditPayload());
         _cache.SetCacheKey("another-client");
-        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
+        (await _cache.GetPayload()).Should().Match<FeaturePayload>(x => x.ContextualBandits == null && x.Interleavings == null);
 
         await _cache.RefreshWith(BanditPayload());
         _cache.ClearCache();
-        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
+        (await _cache.GetPayload()).Should().Match<FeaturePayload>(x => x.ContextualBandits == null && x.Interleavings == null);
     }
 
     /// <summary>
@@ -507,6 +511,7 @@ public class FileBasedFeatureCacheTests : IDisposable
     [InlineData("version")]
     [InlineData("features")]
     [InlineData("contextualBandits")]
+    [InlineData("interleavings")]
     public async Task AFileFromBeforeContextualBanditsIsStillRead(string featureId)
     {
         await _cache.RefreshWith(_availableFeatures);
@@ -516,6 +521,7 @@ public class FileBasedFeatureCacheTests : IDisposable
 
         payload.Features.Should().ContainSingle().Which.Key.Should().Be(featureId);
         payload.ContextualBandits.Should().BeNull();
+        payload.Interleavings.Should().BeNull();
     }
 
     [Theory]
@@ -533,19 +539,21 @@ public class FileBasedFeatureCacheTests : IDisposable
 
         payload.Features.Should().BeEmpty();
         payload.ContextualBandits.Should().BeNull();
+        payload.Interleavings.Should().BeNull();
     }
 
     [Fact]
     public async Task ADefinitionItCannotReadCostsNeitherTheFeaturesNorItsPrivacy()
     {
         await _cache.RefreshWith(BanditPayload());
-        File.WriteAllText(CacheFile, BanditFile.Replace(@"""banditVersion"": 7", @"""banditVersion"": ""synthetic-secret"""));
+        File.WriteAllText(CacheFile, BanditFile.Replace(@"""banditVersion"": 7", @"""banditVersion"": ""synthetic-secret""").Replace(@"""config"": {", @"""key"": {"));
 
         var logger = new CapturingLogger();
         var payload = await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath, logger: logger).GetPayload();
 
         payload.Features.Should().ContainKey("bandit-feature");
         payload.ContextualBandits.Should().BeEmpty();
+        payload.Interleavings.Should().BeEmpty();
         logger.Messages.Should().Contain(x => x.Contains("cb-bandit"));
         string.Join("\n", logger.Messages).Should().NotContain("synthetic-secret");
 
@@ -623,6 +631,7 @@ public class FileBasedFeatureCacheJsonDefaultsTests
     {
         var options = new GrowthBookConfigurationOptions { DecryptionKey = "Zvwv/+uhpFDznZ6SX28Yjg==" };
         var features = CryptographyUtilities.Encrypt(@"{ ""flag"": {} }", options.DecryptionKey);
+        var interleavings = CryptographyUtilities.Encrypt(@"{ ""search"": { ""seed"": ""s"" } }", options.DecryptionKey);
         var defaults = JsonConvert.DefaultSettings;
 
         try
@@ -630,12 +639,13 @@ public class FileBasedFeatureCacheJsonDefaultsTests
             JsonConvert.DefaultSettings = () => new JsonSerializerSettings { ContractResolver = new Newtonsoft.Json.Serialization.DefaultContractResolver { NamingStrategy = new Newtonsoft.Json.Serialization.SnakeCaseNamingStrategy() } };
 
             var payload = HttpClientExtensions.ParsePayloadFrom(
-                $@"{{ ""encryptedFeatures"": ""{features}"", ""contextualBandits"": {{ ""cb"": {{ ""banditVersion"": 7 }} }} }}",
+                $@"{{ ""encryptedFeatures"": ""{features}"", ""contextualBandits"": {{ ""cb"": {{ ""banditVersion"": 7 }} }}, ""encryptedInterleavings"": ""{interleavings}"" }}",
                 Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
                 options);
 
             payload.Features.Keys.Should().Equal("flag");
             payload.ContextualBandits["cb"].BanditVersion.Should().Be(7);
+            payload.Interleavings["search"].Seed.Should().Be("s");
         }
         finally
         {
