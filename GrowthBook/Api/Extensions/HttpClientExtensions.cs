@@ -55,7 +55,19 @@ namespace GrowthBook.Api.Extensions
                     }
                 }
 
-                var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                HttpResponseMessage response;
+
+                try
+                {
+                    response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // A background refresh ends as canceled, not as failed, so nothing else would report it.
+                    logger.LogError("Failed to load features from API. The request timed out for endpoint '{Endpoint}'", endpoint);
+                    throw;
+                }
+
                 var isServerSentEventsEnabled = response.Headers.TryGetValues(HttpHeaders.ServerSentEvents.Key, out var values) && values.Contains(HttpHeaders.ServerSentEvents.EnabledValue);
 
                 if (response.StatusCode == HttpStatusCode.NotModified)

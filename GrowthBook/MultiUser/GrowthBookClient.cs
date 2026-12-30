@@ -153,6 +153,12 @@ namespace GrowthBook.MultiUser
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                if (_ownsRepository)
+                {
+                    // Thrown with the caller's token, since the load saw only the one linked to it.
+                    throw new TaskCanceledException(Task.FromCanceled(ct));
+                }
+
                 throw;
             }
             catch (OperationCanceledException ex) when (_disposal.IsCancellationRequested)

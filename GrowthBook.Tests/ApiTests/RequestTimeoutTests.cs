@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -14,6 +16,7 @@ using GrowthBook.Extensions;
 using GrowthBook.MultiUser;
 using GrowthBook.MultiUser.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
@@ -27,7 +30,7 @@ namespace GrowthBook.Tests.ApiTests;
 /// </summary>
 public class RequestTimeoutTests
 {
-    // Far above the one second the tests configure, and below the 60 seconds that used to be fixed.
+    // Far above the timeouts the tests configure, and below the 60 seconds that used to be fixed.
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
     [Theory]
@@ -50,6 +53,7 @@ public class RequestTimeoutTests
 
         result.Success.Should().BeFalse();
         result.Exception.Should().NotBeNull();
+        result.ErrorMessage.Should().NotContain("disposed");
         growthBook.IsOn("flag").Should().BeTrue("a load that timed out must not drop the features already in use");
     }
 
@@ -77,8 +81,60 @@ public class RequestTimeoutTests
         Func<Task> initialize = () => Within(client.InitializeAsync(cancellation.Token));
         Func<Task> refresh = () => Within(client.RefreshFeaturesAsync(cancellation.Token));
 
-        await initialize.Should().ThrowAsync<OperationCanceledException>();
-        await refresh.Should().ThrowAsync<OperationCanceledException>();
+        (await initialize.Should().ThrowAsync<TaskCanceledException>()).Which.CancellationToken.Should().Be(cancellation.Token);
+        (await refresh.Should().ThrowAsync<TaskCanceledException>()).Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheCallersOwnTokenEndsALoadOfAnInstance(bool remoteEval)
+    {
+        using var server = new SilentServer();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        using var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = server.Url,
+            ClientKey = "sdk-test",
+            RemoteEval = remoteEval,
+            HttpRequestTimeoutInSeconds = 0
+        });
+
+        (await Within(growthBook.LoadFeaturesWithResult(cancellationToken: cancellation.Token))).Success.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// The caller gets the features in the cache and never hears of the refresh, so the log is the only place left.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshInTheBackgroundThatTimesOutIsLogged()
+    {
+        using var server = new SilentServer();
+        var log = new WarningLog();
+        var cache = new InMemoryFeatureCache(cacheExpirationInSeconds: 0);
+
+        await cache.RefreshWith(new Dictionary<string, Feature> { ["flag"] = new Feature { DefaultValue = true } });
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = server.Url,
+            ClientKey = "sdk-test",
+            FeatureCache = cache,
+            HttpRequestTimeoutInSeconds = 1,
+            LoggerFactory = log
+        });
+
+        (await Within(growthBook.LoadFeaturesWithResult())).Success.Should().BeTrue();
+        growthBook.IsOn("flag").Should().BeTrue();
+
+        var deadline = DateTime.UtcNow + Patience;
+
+        while (log.Lines.IsEmpty && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
+        log.Lines.Should().Contain(line => line.StartsWith("Error") && line.Contains("timed out"));
     }
 
     [Fact]
@@ -105,13 +161,15 @@ public class RequestTimeoutTests
     public async Task DisposingAnInstanceEndsALoadThatHasNoTimeout(bool remoteEval, bool passNone)
     {
         using var server = new SilentServer();
+        var log = new WarningLog();
         var growthBook = new GrowthBook(new Context
         {
             ApiHost = server.Url,
             ClientKey = "sdk-test",
             RemoteEval = remoteEval,
             HttpRequestTimeoutInSeconds = 0,
-            Attributes = JObject.Parse(@"{ ""id"": ""user-1"" }")
+            Attributes = JObject.Parse(@"{ ""id"": ""user-1"" }"),
+            LoggerFactory = log
         });
 
         var load = growthBook.LoadFeaturesWithResult(cancellationToken: passNone ? CancellationToken.None : null);
@@ -122,6 +180,85 @@ public class RequestTimeoutTests
         growthBook.Dispose();
 
         (await Within(load)).Success.Should().BeFalse();
+        log.Lines.Should().NotContain(line => line.StartsWith("Error"), "disposing an instance is not an error");
+    }
+
+    [Fact]
+    public async Task DisposingAnInstanceEndsARefreshInTheBackground()
+    {
+        using var server = new SilentServer();
+        var cache = new InMemoryFeatureCache(cacheExpirationInSeconds: 0);
+
+        await cache.RefreshWith(new Dictionary<string, Feature> { ["flag"] = new Feature { DefaultValue = true } });
+
+        var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = server.Url,
+            ClientKey = "sdk-test",
+            FeatureCache = cache,
+            HttpRequestTimeoutInSeconds = 0
+        });
+
+        (await Within(growthBook.LoadFeaturesWithResult())).Success.Should().BeTrue();
+        await server.WaitForRequest();
+
+        growthBook.Dispose();
+
+        await server.WaitForDisconnect();
+    }
+
+    [Fact]
+    public async Task DisposingAnInstanceEndsAnEvaluationNobodyWaitsFor()
+    {
+        using var server = new SilentServer();
+        var log = new WarningLog();
+        var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = server.Url,
+            ClientKey = "sdk-test",
+            RemoteEval = true,
+            HttpRequestTimeoutInSeconds = 0,
+            LoggerFactory = log
+        });
+
+        var evaluation = growthBook.SetRemoteGroupIds(new[] { "group-1" });
+
+        await server.WaitForRequest();
+        growthBook.Dispose();
+
+        (await Task.WhenAny(evaluation, Task.Delay(Patience))).Should().BeSameAs(evaluation);
+        await evaluation;
+        log.Lines.Should().NotContain(line => line.StartsWith("Error") || line.Contains("Failed to trigger"));
+    }
+
+    [Fact]
+    public async Task AFailureAfterDisposeIsStillReported()
+    {
+        var log = new WarningLog();
+        var answer = new TaskCompletionSource<IDictionary<string, Feature>>();
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+
+        repository.GetFeaturesWithContext(default, default, default).ReturnsForAnyArgs(answer.Task);
+
+        var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = "https://growthbook.test",
+            ClientKey = "sdk-test",
+            RemoteEval = true,
+            FeatureRepository = repository,
+            LoggerFactory = log
+        });
+
+        var load = growthBook.LoadFeaturesWithResult();
+        var evaluation = growthBook.SetRemoteGroupIds(new[] { "group-1" });
+
+        growthBook.Dispose();
+        answer.SetException(new FeatureLoadException("the store is down", 500));
+
+        (await Within(load)).StatusCode.Should().Be(500);
+        await evaluation;
+        log.Lines.Should().Contain(line => line.StartsWith("Error") && line.Contains("the store is down"))
+            .And.Contain(line => line.Contains("Failed to trigger"));
     }
 
     /// <summary>
@@ -149,6 +286,41 @@ public class RequestTimeoutTests
 
         given.Should().Be(cancellation.Token);
         given.Value.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnInstancePassesOnlyTheCallersTokenToASuppliedRepository(bool remoteEval)
+    {
+        var given = new List<CancellationToken?>();
+        var repository = Substitute.For<IGrowthBookFeatureRepository>();
+
+        Task<IDictionary<string, Feature>> Answer(CancellationToken? token)
+        {
+            given.Add(token);
+            return Task.FromResult<IDictionary<string, Feature>>(new Dictionary<string, Feature>());
+        }
+
+        repository.GetFeatures(default, default).ReturnsForAnyArgs(call => Answer(call.Arg<CancellationToken?>()));
+        repository.GetFeaturesWithContext(default, default, default).ReturnsForAnyArgs(call => Answer(call.Arg<CancellationToken?>()));
+
+        using var growthBook = new GrowthBook(new Context
+        {
+            ApiHost = "https://growthbook.test",
+            ClientKey = "sdk-test",
+            RemoteEval = remoteEval,
+            FeatureRepository = repository
+        });
+
+        await growthBook.LoadFeatures(cancellationToken: CancellationToken.None);
+
+        if (remoteEval)
+        {
+            await growthBook.SetRemoteGroupIds(new[] { "group-1" });
+        }
+
+        given.Should().Equal(remoteEval ? new CancellationToken?[] { CancellationToken.None, null } : new CancellationToken?[] { CancellationToken.None });
     }
 
     [Fact]
@@ -255,79 +427,32 @@ public class RequestTimeoutTests
     }
 
     /// <summary>
-    /// The timeout covers opening the stream, not its lifetime: an event that arrives long after it must be read.
+    /// The timeout covers opening the stream, not its lifetime: an event that arrives after it must be read.
     /// </summary>
     [Fact]
     public async Task AStreamOutlivesTheTimeout()
     {
-        var listener = new HttpListener();
-        var url = $"http://127.0.0.1:{FreePort()}";
-
-        listener.Prefixes.Add(url + "/");
-        listener.Start();
-
-        try
+        using var server = new StreamingServer();
+        using var client = new GrowthBookClient(new Options
         {
-            var streams = 0;
+            ApiHost = server.Url,
+            ClientKey = "sdk-test",
+            BackgroundSync = true,
+            HttpRequestTimeoutInSeconds = 3
+        });
 
-            _ = Task.Run(async () =>
-            {
-                while (listener.IsListening)
-                {
-                    var context = await listener.GetContextAsync();
+        (await client.InitializeAsync()).Success.Should().BeTrue();
 
-                    _ = Task.Run(async () =>
-                    {
-                        if (!context.Request.Url.AbsolutePath.Contains("/sub/"))
-                        {
-                            context.Response.Headers[HttpHeaders.ServerSentEvents.Key] = HttpHeaders.ServerSentEvents.EnabledValue;
-                            await Write(context, @"{ ""features"": { ""flag"": { ""defaultValue"": false } } }");
-                            context.Response.Close();
-                            return;
-                        }
+        var user = new UserContext { Attributes = JObject.Parse(@"{ ""id"": ""user-1"" }") };
+        var deadline = DateTime.UtcNow + Patience;
 
-                        Interlocked.Increment(ref streams);
-                        context.Response.SendChunked = true;
-                        await Write(context, ": connected\n\n");
-                        await Task.Delay(2500);
-                        await Write(context, "data: { \"features\": { \"flag\": { \"defaultValue\": true } } }\n\n");
-                    });
-                }
-            });
-
-            using var client = new GrowthBookClient(new Options
-            {
-                ApiHost = url,
-                ClientKey = "sdk-test",
-                BackgroundSync = true,
-                HttpRequestTimeoutInSeconds = 1
-            });
-
-            (await client.InitializeAsync()).Success.Should().BeTrue();
-
-            var user = new UserContext { Attributes = JObject.Parse(@"{ ""id"": ""user-1"" }") };
-            var deadline = DateTime.UtcNow + Patience;
-
-            while (!client.IsOn("flag", user) && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50);
-            }
-
-            client.IsOn("flag", user).Should().BeTrue("the event came on a connection that had been open for longer than the timeout");
-            Volatile.Read(ref streams).Should().Be(1, "the connection must not have been dropped and opened again");
-        }
-        finally
+        while (!client.IsOn("flag", user) && DateTime.UtcNow < deadline)
         {
-            listener.Close();
+            await Task.Delay(50);
         }
-    }
 
-    private static async Task Write(HttpListenerContext context, string text)
-    {
-        var bytes = Encoding.UTF8.GetBytes(text);
-
-        await context.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
-        await context.Response.OutputStream.FlushAsync();
+        client.IsOn("flag", user).Should().BeTrue("the event came on a connection that had been open for longer than the timeout");
+        server.Streams.Should().Be(1, "the connection must not have been dropped and opened again");
     }
 
     private static Options ClientOptions(SilentServer server, int timeoutInSeconds) => new Options
@@ -352,19 +477,6 @@ public class RequestTimeoutTests
         return await load;
     }
 
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-
-        probe.Start();
-
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-
-        probe.Stop();
-
-        return port;
-    }
-
     /// <summary>
     /// Accepts connections, through the listen backlog, and never answers on them.
     /// </summary>
@@ -384,12 +496,107 @@ public class RequestTimeoutTests
 
             (await Task.WhenAny(accept, Task.Delay(Patience))).Should().BeSameAs(accept, "the request has to reach the server");
             _accepted = await accept;
+            await _accepted.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(Patience);
+        }
+
+        public async Task WaitForDisconnect()
+        {
+            var closed = _accepted.GetStream().CopyToAsync(Stream.Null);
+
+            (await Task.WhenAny(closed, Task.Delay(Patience))).Should().BeSameAs(closed, "the request has to end");
         }
 
         public void Dispose()
         {
             _accepted?.Dispose();
             _listener.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Answers a feature request at once, and a stream with one event after four seconds.
+    /// </summary>
+    /// <remarks>Not an HttpListener, whose first use can block for seconds while it looks up the host name.</remarks>
+    private sealed class StreamingServer : IDisposable
+    {
+        private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
+
+        private int _streams;
+
+        public StreamingServer()
+        {
+            _listener.Start();
+            _ = Task.Run(AcceptConnections);
+        }
+
+        public string Url => $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+
+        public int Streams => Volatile.Read(ref _streams);
+
+        public void Dispose() => _listener.Stop();
+
+        private async Task AcceptConnections()
+        {
+            while (true)
+            {
+                _ = Answer(await _listener.AcceptTcpClientAsync());
+            }
+        }
+
+        private async Task Answer(TcpClient connection)
+        {
+            using var stream = connection.GetStream();
+            using var reader = new StreamReader(stream);
+            using var writer = new StreamWriter(stream) { AutoFlush = true };
+
+            var isStream = (await reader.ReadLineAsync()).Contains("/sub/");
+
+            while (!string.IsNullOrEmpty(await reader.ReadLineAsync()))
+            {
+            }
+
+            if (!isStream)
+            {
+                await writer.WriteAsync($"HTTP/1.1 200 OK\r\n{HttpHeaders.ServerSentEvents.Key}: {HttpHeaders.ServerSentEvents.EnabledValue}\r\nConnection: close\r\n\r\n");
+                await writer.WriteAsync(@"{ ""features"": { ""flag"": { ""defaultValue"": false } } }");
+                return;
+            }
+
+            Interlocked.Increment(ref _streams);
+            await writer.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: connected\n\n");
+            await Task.Delay(4000);
+            await writer.WriteAsync("data: { \"features\": { \"flag\": { \"defaultValue\": true } } }\n\n");
+            await reader.ReadLineAsync();
+        }
+    }
+
+    /// <summary>
+    /// Keeps what is logged as a warning or worse.
+    /// </summary>
+    private sealed class WarningLog : ILoggerFactory, ILogger
+    {
+        public ConcurrentQueue<string> Lines { get; } = new ConcurrentQueue<string>();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+            {
+                Lines.Enqueue($"{logLevel}: {formatter(state, exception)}");
+            }
+        }
+
+        public void Dispose()
+        {
         }
     }
 

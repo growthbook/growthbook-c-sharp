@@ -760,6 +760,10 @@ namespace GrowthBook
 
                 return FeatureLoadResult.CreateSuccess(featureCount);
             }
+            catch (Exception ex) when (IsEndedByDispose(ex))
+            {
+                return FeatureLoadResult.CreateFailure("The instance was disposed before the features were loaded", ex);
+            }
             catch (FeatureLoadException ex)
             {
                 var errorMessage = $"Failed to load features: {ex.Message}";
@@ -777,6 +781,12 @@ namespace GrowthBook
                 return FeatureLoadResult.CreateFailure(errorMessage, ex);
             }
         }
+
+        /// <summary>
+        /// Whether a load was canceled because this instance was disposed. Remote evaluation wraps the cancellation.
+        /// </summary>
+        private bool IsEndedByDispose(Exception ex) => _disposal.IsCancellationRequested
+            && (ex is OperationCanceledException || ex.InnerException is OperationCanceledException);
 
         private void TryAssignExperimentResult(Experiment experiment, ExperimentResult result)
         {
@@ -958,6 +968,10 @@ namespace GrowthBook
                     RefreshStickyBuckets();
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
                 }
+            }
+            catch (Exception ex) when (IsEndedByDispose(ex))
+            {
+                _logger?.LogDebug("The instance was disposed before the remote evaluation completed");
             }
             catch (Exception ex)
             {

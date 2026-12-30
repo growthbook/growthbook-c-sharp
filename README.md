@@ -141,6 +141,10 @@ if (!result.Success)
 }
 ```
 
+A load that finds features in the cache returns them at once and refreshes expired ones in the background, where a
+timeout is only logged. To ask the API and wait for its answer, pass
+`new GrowthBookRetrievalOptions { ForceRefresh = true, WaitForCompletion = true }`.
+
 The limit also applies to remote evaluation. `GrowthBookClient` has the same setting on its `Options`, and
 `InitializeAsync` and `RefreshFeaturesAsync` report a timeout or a failed request in the result they return.
 

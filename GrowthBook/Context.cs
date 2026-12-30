@@ -165,7 +165,8 @@ namespace GrowthBook
         /// <remarks>
         /// A value that is negative or too large for <see cref="System.Net.Http.HttpClient"/> makes the
         /// <see cref="GrowthBook"/> constructor throw. Has no effect when <see cref="FeatureRepository"/> is set,
-        /// since that repository makes its own requests.
+        /// since that repository makes its own requests. With 0, a load the API never answers lasts until the
+        /// instance is disposed or, if it was given a token that can be canceled, until that token is.
         /// </remarks>
         public int HttpRequestTimeoutInSeconds { get; set; } = 60;
 
