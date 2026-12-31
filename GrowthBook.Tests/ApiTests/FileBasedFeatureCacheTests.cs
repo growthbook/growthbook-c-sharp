@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
 using GrowthBook.Api;
+using GrowthBook.Api.Extensions;
 using GrowthBook.Utilities;
 using Newtonsoft.Json;
 using Xunit;
@@ -437,6 +438,121 @@ public class FileBasedFeatureCacheTests : IDisposable
         string.Join("\n", logger.Messages).Should().NotContain("secret-flag");
     }
 
+    private const string BanditFile = @"{
+        ""version"": 1,
+        ""features"": { ""bandit-feature"": { ""defaultValue"": ""default"", ""rules"": [ {
+            ""key"": ""bandit-exp"", ""hashAttribute"": ""id"", ""coverage"": 1, ""weights"": [ 0, 1 ],
+            ""contextualBanditRef"": ""cb-bandit"", ""contextualVariations"": [ ""control"", ""treatment"" ] } ] } },
+        ""contextualBandits"": { ""cb-bandit"": { ""banditVersion"": 7, ""contexts"": [
+            { ""leafId"": 3, ""condition"": { ""since"": ""2024-01-01T00:00:00.000Z"" }, ""weights"": [ 1, 0 ] } ] } } }";
+
+    private static FeaturePayload BanditPayload()
+    {
+        var json = JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(BanditFile, JsonUtilities.PayloadSettings);
+
+        return new FeaturePayload(
+            json["features"].ToObject<Dictionary<string, Feature>>(),
+            json["contextualBandits"].ToObject<Dictionary<string, ContextualBanditDefinition>>());
+    }
+
+    /// <summary>
+    /// Without its definition a bandit rule falls back to its own weights, so a restart would move users to another
+    /// variation until the first refresh.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(EncryptionKey)]
+    public async Task ContextualBanditsAreReadBackAfterARestart(string decryptionKey)
+    {
+        await AttachedToAClientWith(decryptionKey).RefreshWith(BanditPayload());
+
+        var payload = await AttachedToAClientWith(decryptionKey).GetPayload();
+        using var growthBook = new GrowthBook(new Context
+        {
+            Attributes = JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(@"{ ""id"": ""1"", ""since"": ""2024-01-01T00:00:00.000Z"" }", JsonUtilities.PayloadSettings),
+            Features = payload.Features,
+            ContextualBandits = payload.ContextualBandits
+        });
+        var result = growthBook.EvalFeature("bandit-feature").ExperimentResult;
+
+        result.VariationId.Should().Be(0);
+        result.LeafId.Should().Be(3);
+        result.BanditVersion.Should().Be(7);
+        File.ReadAllText(CacheFile).Contains("cb-bandit").Should().Be(decryptionKey is null);
+    }
+
+    [Fact]
+    public async Task ContextualBanditsAreDroppedWithTheFeaturesTheyBelongTo()
+    {
+        await _cache.RefreshWith(BanditPayload());
+        await _cache.RefreshWith(_availableFeatures);
+        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
+        (await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath).GetPayload()).ContextualBandits.Should().BeNull();
+
+        await _cache.RefreshWith(BanditPayload());
+        _cache.SetCacheKey("another-client");
+        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
+
+        await _cache.RefreshWith(BanditPayload());
+        _cache.ClearCache();
+        (await _cache.GetPayload()).ContextualBandits.Should().BeNull();
+    }
+
+    /// <summary>
+    /// Files written before contextual bandits hold the features alone. Any feature id is possible in them, including
+    /// the names the current format uses.
+    /// </summary>
+    [Theory]
+    [InlineData("flag")]
+    [InlineData("version")]
+    [InlineData("features")]
+    [InlineData("contextualBandits")]
+    public async Task AFileFromBeforeContextualBanditsIsStillRead(string featureId)
+    {
+        await _cache.RefreshWith(_availableFeatures);
+        File.WriteAllText(CacheFile, $@"{{ ""{featureId}"": {{ ""defaultValue"": 1 }} }}");
+
+        var payload = await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath).GetPayload();
+
+        payload.Features.Should().ContainSingle().Which.Key.Should().Be(featureId);
+        payload.ContextualBandits.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(@"{ ""version"": 2, ""features"": { ""flag"": { ""defaultValue"": 1 } } }")]
+    [InlineData(@"{ ""version"": 1 }")]
+    [InlineData(@"{ ""version"": 1, ""features"": null }")]
+    [InlineData(@"{")]
+    [InlineData("")]
+    public async Task AFileItCannotReadLeavesTheCacheEmpty(string content)
+    {
+        await _cache.RefreshWith(BanditPayload());
+        File.WriteAllText(CacheFile, content);
+
+        var payload = await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath).GetPayload();
+
+        payload.Features.Should().BeEmpty();
+        payload.ContextualBandits.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ADefinitionItCannotReadCostsNeitherTheFeaturesNorItsPrivacy()
+    {
+        await _cache.RefreshWith(BanditPayload());
+        File.WriteAllText(CacheFile, BanditFile.Replace(@"""banditVersion"": 7", @"""banditVersion"": ""synthetic-secret"""));
+
+        var logger = new CapturingLogger();
+        var payload = await new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath, logger: logger).GetPayload();
+
+        payload.Features.Should().ContainKey("bandit-feature");
+        payload.ContextualBandits.Should().BeEmpty();
+        logger.Messages.Should().Contain(x => x.Contains("cb-bandit"));
+        string.Join("\n", logger.Messages).Should().NotContain("synthetic-secret");
+
+        var withoutALogger = new FileBasedFeatureCache("client-under-test", cachePath: _testCachePath);
+        withoutALogger.FeatureCount.Should().Be(1, "the default logger is none at all");
+    }
+
     private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger<FileBasedFeatureCache>
     {
         public List<string> Messages { get; } = new List<string>();
@@ -466,6 +582,65 @@ public class FileBasedFeatureCacheTests : IDisposable
         var hash = sha256.ComputeHash(System.Text.Encoding.UTF8.GetBytes(input));
 
         return BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
+    }
+}
+
+/// <summary>
+/// Changes the process-wide Json.NET defaults, so it runs with no other test beside it.
+/// </summary>
+[CollectionDefinition(nameof(FileBasedFeatureCacheJsonDefaultsTests), DisableParallelization = true)]
+[Collection(nameof(FileBasedFeatureCacheJsonDefaultsTests))]
+public class FileBasedFeatureCacheJsonDefaultsTests
+{
+    [Fact]
+    public async Task TheFileKeepsItsIdsWhateverTheApplicationsJsonDefaultsAre()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gb-test-{Guid.NewGuid():N}");
+        var defaults = JsonConvert.DefaultSettings;
+
+        try
+        {
+            JsonConvert.DefaultSettings = () => new JsonSerializerSettings { ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver() };
+
+            await new FileBasedFeatureCache("client-under-test", cachePath: path).RefreshWith(new FeaturePayload(
+                new Dictionary<string, Feature> { ["Flag_One"] = new Feature { DefaultValue = 1 } },
+                new Dictionary<string, ContextualBanditDefinition> { ["CB_One"] = new ContextualBanditDefinition { BanditVersion = 7 } }));
+
+            var payload = await new FileBasedFeatureCache("client-under-test", cachePath: path).GetPayload();
+
+            payload.Features.Keys.Should().Equal("Flag_One");
+            payload.ContextualBandits.Keys.Should().Equal("CB_One");
+        }
+        finally
+        {
+            JsonConvert.DefaultSettings = defaults;
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheSectionsOfAnApiPayloadAreFoundWhateverTheApplicationsJsonDefaultsAre()
+    {
+        var options = new GrowthBookConfigurationOptions { DecryptionKey = "Zvwv/+uhpFDznZ6SX28Yjg==" };
+        var features = CryptographyUtilities.Encrypt(@"{ ""flag"": {} }", options.DecryptionKey);
+        var defaults = JsonConvert.DefaultSettings;
+
+        try
+        {
+            JsonConvert.DefaultSettings = () => new JsonSerializerSettings { ContractResolver = new Newtonsoft.Json.Serialization.DefaultContractResolver { NamingStrategy = new Newtonsoft.Json.Serialization.SnakeCaseNamingStrategy() } };
+
+            var payload = HttpClientExtensions.ParsePayloadFrom(
+                $@"{{ ""encryptedFeatures"": ""{features}"", ""contextualBandits"": {{ ""cb"": {{ ""banditVersion"": 7 }} }} }}",
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                options);
+
+            payload.Features.Keys.Should().Equal("flag");
+            payload.ContextualBandits["cb"].BanditVersion.Should().Be(7);
+        }
+        finally
+        {
+            JsonConvert.DefaultSettings = defaults;
+        }
     }
 }
 

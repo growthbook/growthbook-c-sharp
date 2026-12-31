@@ -9,13 +9,15 @@ using GrowthBook.Extensions;
 using GrowthBook.Utilities;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace GrowthBook.Api
 {
-    public class FileBasedFeatureCache : IGrowthBookFeatureCache, IFeatureCacheExpiration
+    public class FileBasedFeatureCache : IGrowthBookFeatureCache, IGrowthBookPayloadCache, IFeatureCacheExpiration
     {
         private readonly object _cacheLock = new object();
         private IDictionary<string, Feature> _cachedFeatures = new Dictionary<string, Feature>();
+        private IDictionary<string, ContextualBanditDefinition> _cachedContextualBandits;
         private readonly ILogger<FileBasedFeatureCache> _logger;
         private readonly int _cacheExpirationInSeconds;
         private DateTime _nextCacheExpiration;
@@ -23,6 +25,7 @@ namespace GrowthBook.Api
         private string _customCachePath;
         private string _encryptionKey;
         private const string DefaultFileName = "gb-features";
+        private const int FileVersion = 1;
 
         /// <summary>
         /// Creates a cache backed by a file on disk.
@@ -77,11 +80,31 @@ namespace GrowthBook.Api
             }
         }
 
-        public Task RefreshWith(IDictionary<string, Feature> features, CancellationToken? cancellationToken = null)
+        public Task RefreshWith(IDictionary<string, Feature> features, CancellationToken? cancellationToken = null) =>
+            RefreshWith(new FeaturePayload(features, null), cancellationToken);
+
+        /// <inheritdoc/>
+        public Task<FeaturePayload> GetPayload(CancellationToken? cancellationToken = null)
         {
             lock (_cacheLock)
             {
-                _cachedFeatures = new Dictionary<string, Feature>(features);
+                return Task.FromResult(new FeaturePayload(
+                    new Dictionary<string, Feature>(_cachedFeatures),
+                    _cachedContextualBandits is null
+                        ? null
+                        : new Dictionary<string, ContextualBanditDefinition>(_cachedContextualBandits)));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task RefreshWith(FeaturePayload payload, CancellationToken? cancellationToken = null)
+        {
+            lock (_cacheLock)
+            {
+                _cachedFeatures = new Dictionary<string, Feature>(payload.Features);
+                _cachedContextualBandits = payload.ContextualBandits is null
+                    ? null
+                    : new Dictionary<string, ContextualBanditDefinition>(payload.ContextualBandits);
                 _nextCacheExpiration = DateTime.UtcNow.AddSeconds(_cacheExpirationInSeconds);
                 SaveToFile();
                 return Task.CompletedTask;
@@ -153,6 +176,7 @@ namespace GrowthBook.Api
         private void ReloadForCurrentLocation()
         {
             _cachedFeatures = new Dictionary<string, Feature>();
+            _cachedContextualBandits = null;
             _nextCacheExpiration = DateTime.UtcNow;
 
             LoadFromFile();
@@ -191,6 +215,7 @@ namespace GrowthBook.Api
                 try
                 {
                     _cachedFeatures.Clear();
+                    _cachedContextualBandits = null;
                     _nextCacheExpiration = DateTime.UtcNow;
 
                     var directory = GetCacheDirectoryPath();
@@ -234,8 +259,14 @@ namespace GrowthBook.Api
                         content = content.DecryptWith(_encryptionKey);
                     }
 
-                    var features = JsonConvert.DeserializeObject<Dictionary<string, Feature>>(content, JsonUtilities.PayloadSettings);
-                    _cachedFeatures = features ?? new Dictionary<string, Feature>();
+                    var json = JsonConvert.DeserializeObject<JObject>(content, JsonUtilities.PayloadSettings);
+
+                    // A file without a version holds the features alone, keyed by their ids.
+                    var hasVersion = JToken.DeepEquals(json?["version"], FileVersion);
+                    var features = hasVersion ? json["features"] : json;
+
+                    _cachedFeatures = features?.ToObject<Dictionary<string, Feature>>(JsonSerializer.Create(JsonUtilities.PayloadSettings)) ?? new Dictionary<string, Feature>();
+                    _cachedContextualBandits = ContextualBanditUtilities.ReadDefinitions(hasVersion ? json["contextualBandits"] : null, _logger);
                     _logger?.LogDebug("Loaded {Count} features from cache file", _cachedFeatures.Count);
 
                     if (!isEncrypted && _encryptionKey != null)
@@ -248,6 +279,7 @@ namespace GrowthBook.Api
                     // A parser's message can quote the decrypted text, so only its type is logged.
                     _logger?.LogError(ex is JsonException ? null : ex, "Failed to load features from cache file ({ExceptionType})", ex.GetType().Name);
                     _cachedFeatures = new Dictionary<string, Feature>();
+                    _cachedContextualBandits = null;
                 }
             }
         }
@@ -264,7 +296,10 @@ namespace GrowthBook.Api
                     Directory.CreateDirectory(directory);
                 }
 
-                var content = JsonConvert.SerializeObject(_cachedFeatures, Formatting.None);
+                // Not JsonConvert, which applies the application's own default settings: a camel case resolver there would
+                // rename the feature ids.
+                var file = new { version = FileVersion, features = _cachedFeatures, contextualBandits = _cachedContextualBandits };
+                var content = JObject.FromObject(file, JsonSerializer.Create(JsonUtilities.PayloadSettings)).ToString(Formatting.None);
 
                 if (_encryptionKey != null)
                 {

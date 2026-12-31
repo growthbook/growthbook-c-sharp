@@ -6,8 +6,10 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using GrowthBook.Exceptions;
+using GrowthBook.Utilities;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace GrowthBook.Api
 {
@@ -17,6 +19,22 @@ namespace GrowthBook.Api
     /// </summary>
     public class RemoteEvaluationService : IRemoteEvaluationService
     {
+        /// <summary>
+        /// The response as it arrives. The bandit definitions are kept raw and read one at a time, so one that doesn't
+        /// fit the model costs only its own rules rather than the whole evaluation.
+        /// </summary>
+        private sealed class RemoteEvaluationBody
+        {
+            [JsonProperty("features")]
+            public IDictionary<string, Feature> Features { get; set; }
+
+            [JsonProperty("contextualBandits")]
+            public JToken ContextualBandits { get; set; }
+
+            [JsonProperty("dateUpdated")]
+            public DateTimeOffset? DateUpdated { get; set; }
+        }
+
         private readonly ILogger<RemoteEvaluationService> _logger;
         private readonly IHttpClientFactory _httpClientFactory;
 
@@ -94,13 +112,14 @@ namespace GrowthBook.Api
 
                             if (response.IsSuccessStatusCode)
                             {
-                                var apiResponse = JsonConvert.DeserializeObject<RemoteEvaluationResponse>(responseContent);
+                                var apiResponse = JsonConvert.DeserializeObject<RemoteEvaluationBody>(responseContent, JsonUtilities.PayloadSettings);
                                 var featuresResponse = apiResponse.Features;
 
                                 _logger.LogInformation("Remote evaluation successful, received {Count} features",
                                     featuresResponse?.Count ?? 0);
 
-                                return RemoteEvaluationResponse.CreateSuccess(featuresResponse);
+                                return RemoteEvaluationResponse.CreateSuccess(featuresResponse, apiResponse.DateUpdated,
+                                    ContextualBanditUtilities.ReadDefinitions(apiResponse.ContextualBandits, _logger));
                             }
                             else
                             {

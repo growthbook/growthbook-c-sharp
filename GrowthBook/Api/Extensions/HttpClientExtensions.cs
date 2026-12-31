@@ -10,6 +10,7 @@ using System.IO;
 using GrowthBook.Extensions;
 using GrowthBook.Utilities;
 using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using System.Linq;
 using GrowthBook.Exceptions;
@@ -18,11 +19,24 @@ namespace GrowthBook.Api.Extensions
 {
     public static class HttpClientExtensions
     {
+        [JsonObject(NamingStrategyType = typeof(CamelCaseNamingStrategy))]
         private sealed class FeaturesResponse
         {
             public int FeatureCount => Features?.Count ?? 0;
             public Dictionary<string, Feature> Features { get; set; }
             public string EncryptedFeatures { get; set; }
+            public JToken ContextualBandits { get; set; }
+            public string EncryptedContextualBandits { get; set; }
+        }
+
+        /// <summary>
+        /// What a feature payload carried: the features themselves and, when the payload had any, the contextual
+        /// bandit definitions a feature rule can reference.
+        /// </summary>
+        internal sealed class ParsedPayload
+        {
+            public IDictionary<string, Feature> Features { get; set; }
+            public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; set; }
         }
 
         public static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken)
@@ -36,7 +50,7 @@ namespace GrowthBook.Api.Extensions
         /// Sends the stored ETag and returns the response's own without storing it, so the caller can keep it with the
         /// features or drop both.
         /// </summary>
-        internal static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled, bool IsNotModified, string ETag)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken, LruETagCache etagCache)
+        internal static async Task<(IDictionary<string, Feature> Features, bool IsServerSentEventsEnabled, bool IsNotModified, string ETag, IDictionary<string, ContextualBanditDefinition> ContextualBandits)> GetFeaturesFrom(this HttpClient httpClient, string endpoint, ILogger logger, GrowthBookConfigurationOptions config, CancellationToken cancellationToken, LruETagCache etagCache)
         {
             using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
             {
@@ -61,7 +75,7 @@ namespace GrowthBook.Api.Extensions
                 if (response.StatusCode == HttpStatusCode.NotModified)
                 {
                     logger.LogInformation("Features API returned 304 Not Modified for endpoint '{Endpoint}'", endpoint);
-                    return (null, isServerSentEventsEnabled, true, null);
+                    return (null, isServerSentEventsEnabled, true, null, null);
                 }
 
                 if (!response.IsSuccessStatusCode)
@@ -94,9 +108,9 @@ namespace GrowthBook.Api.Extensions
 
                 logger.LogDebug($"{nameof(FeatureRefreshWorker)} is configured to prefer server sent events and enabled is now '{isServerSentEventsEnabled}'");
 
-                var features = ParseFeaturesFrom(json, logger, config);
+                var payload = ParsePayloadFrom(json, logger, config);
 
-                return (features, isServerSentEventsEnabled, false, response.Headers.ETag?.ToString());
+                return (payload.Features, isServerSentEventsEnabled, false, response.Headers.ETag?.ToString(), payload.ContextualBandits);
             }
         }
 
@@ -140,10 +154,54 @@ namespace GrowthBook.Api.Extensions
             }
         }
 
-        private static IDictionary<string, Feature> ParseFeaturesFrom(string json, ILogger logger, GrowthBookConfigurationOptions config)
+        /// <summary>
+        /// Reads a feature payload, decrypting whichever parts of it arrived encrypted.
+        /// </summary>
+        internal static ParsedPayload ParsePayloadFrom(string json, ILogger logger, GrowthBookConfigurationOptions config)
         {
             var featuresResponse = JsonConvert.DeserializeObject<FeaturesResponse>(json, JsonUtilities.PayloadSettings);
 
+            return new ParsedPayload
+            {
+                Features = FeaturesFrom(featuresResponse, logger, config),
+                ContextualBandits = ParseContextualBanditsFrom(featuresResponse, logger, config)
+            };
+        }
+
+        /// <summary>
+        /// Reads the contextual bandit definitions from a payload, from the encrypted field when that is the one
+        /// present.
+        /// </summary>
+        /// <returns>The definitions, or null when the payload carried none.</returns>
+        private static IDictionary<string, ContextualBanditDefinition> ParseContextualBanditsFrom(FeaturesResponse featuresResponse, ILogger logger, GrowthBookConfigurationOptions config)
+        {
+            if (featuresResponse.EncryptedContextualBandits.IsNullOrWhitespace())
+            {
+                return ContextualBanditUtilities.ReadDefinitions(featuresResponse.ContextualBandits, logger);
+            }
+
+            try
+            {
+                var decrypted = featuresResponse.EncryptedContextualBandits.DecryptWith(config.DecryptionKey);
+
+                return ContextualBanditUtilities.ReadDefinitions(JsonConvert.DeserializeObject<JToken>(decrypted, JsonUtilities.PayloadSettings), logger);
+            }
+            catch (Exception ex)
+            {
+                // A payload we can't decrypt must not cost the caller their features, so the bandits are dropped and
+                // every rule referencing one falls back to its own marginal weights.
+                // A parser's message can quote the decrypted text, so only its type is logged.
+                logger.LogError(ex is JsonException ? null : ex, "Failed to decrypt the contextual bandits from the API response ({ExceptionType}), continuing without them", ex.GetType().Name);
+
+                return null;
+            }
+        }
+
+        private static IDictionary<string, Feature> ParseFeaturesFrom(string json, ILogger logger, GrowthBookConfigurationOptions config) =>
+            FeaturesFrom(JsonConvert.DeserializeObject<FeaturesResponse>(json, JsonUtilities.PayloadSettings), logger, config);
+
+        private static IDictionary<string, Feature> FeaturesFrom(FeaturesResponse featuresResponse, ILogger logger, GrowthBookConfigurationOptions config)
+        {
             if (featuresResponse.EncryptedFeatures.IsNullOrWhitespace())
             {
                 logger.LogInformation($"API response JSON contained no encrypted features, returning '{featuresResponse.FeatureCount}' unencrypted features");
