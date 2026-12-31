@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 2.2.0 on,
 [release-please](https://github.com/googleapis/release-please) writes the entries from merged PR titles.
 
+## [2.3.0](https://github.com/growthbook/growthbook-c-sharp/compare/v2.2.1...v2.3.0) (2026-12-31)
+
+
+### Features
+
+* add FileBasedFeatureCache and injectable feature cache via Context ([#88](https://github.com/growthbook/growthbook-c-sharp/issues/88)) ([2496a41](https://github.com/growthbook/growthbook-c-sharp/commit/2496a4163967cba99133a2be1eeb0cdc74a8508b))
+* back off feature fetching after failures instead of retrying on every evaluation ([#110](https://github.com/growthbook/growthbook-c-sharp/issues/110)) ([68dfd76](https://github.com/growthbook/growthbook-c-sharp/commit/68dfd76e93f5926e0858d9c429e276485e672c17))
+* observe instance teardown and fix shared repository lifetime ([#113](https://github.com/growthbook/growthbook-c-sharp/issues/113)) ([5744916](https://github.com/growthbook/growthbook-c-sharp/commit/5744916027eb7b33fbb72a450c3f013356ab5306))
+
+
+### Bug Fixes
+
+* evaluate operators inside $alli instead of comparing them as values ([#125](https://github.com/growthbook/growthbook-c-sharp/issues/125)) ([e47e313](https://github.com/growthbook/growthbook-c-sharp/commit/e47e3134061d787c5468b99675e2a882f84a32f6))
+* keep sticky-bucketed users when an experiment rule's condition fails ([#133](https://github.com/growthbook/growthbook-c-sharp/issues/133)) ([b83251d](https://github.com/growthbook/growthbook-c-sharp/commit/b83251d8ebebcf0f6e9f3548dd7ca4677d10a662))
+* merge attributes into a copy and publish it in one assignment ([#128](https://github.com/growthbook/growthbook-c-sharp/issues/128)) ([003f4b3](https://github.com/growthbook/growthbook-c-sharp/commit/003f4b31106efd7369ef374f189da87c7fcf0f29))
+* stop a keyless experiment aborting its own evaluation ([#141](https://github.com/growthbook/growthbook-c-sharp/issues/141)) ([f71d4d0](https://github.com/growthbook/growthbook-c-sharp/commit/f71d4d0e7c7c47399fdcdb3ff2befe44967a0c93))
+
 ## [2.2.1](https://github.com/growthbook/growthbook-c-sharp/compare/v2.2.0...v2.2.1) (2026-12-24)
 
 
