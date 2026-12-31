@@ -1,9 +1,11 @@
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace GrowthBook
 {
     /// <summary>
-    /// The features from one payload together with the contextual bandit definitions they were published with.
+    /// The features from one payload together with the contextual bandit and interleaving definitions they were
+    /// published with.
     /// </summary>
     /// <remarks>
     /// The two parts have to be adopted together. A rule names a bandit and supplies its own variation list, so
@@ -14,9 +16,16 @@ namespace GrowthBook
     public sealed class FeaturePayload
     {
         public FeaturePayload(IDictionary<string, Feature> features, IDictionary<string, ContextualBanditDefinition> contextualBandits)
+            : this(features, contextualBandits, null)
+        {
+        }
+
+        [JsonConstructor]
+        public FeaturePayload(IDictionary<string, Feature> features, IDictionary<string, ContextualBanditDefinition> contextualBandits, IDictionary<string, InterleavingDefinition> interleavings)
         {
             Features = features;
             ContextualBandits = contextualBandits;
+            Interleavings = interleavings;
         }
 
         /// <summary>
@@ -29,5 +38,10 @@ namespace GrowthBook
         /// when it carried none.
         /// </summary>
         public IDictionary<string, ContextualBanditDefinition> ContextualBandits { get; }
+
+        /// <summary>
+        /// The interleaving definitions the payload carried, keyed by experiment key, or null when it carried none.
+        /// </summary>
+        public IDictionary<string, InterleavingDefinition> Interleavings { get; }
     }
 }

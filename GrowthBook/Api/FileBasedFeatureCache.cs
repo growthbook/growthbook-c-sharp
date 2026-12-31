@@ -18,6 +18,7 @@ namespace GrowthBook.Api
         private readonly object _cacheLock = new object();
         private IDictionary<string, Feature> _cachedFeatures = new Dictionary<string, Feature>();
         private IDictionary<string, ContextualBanditDefinition> _cachedContextualBandits;
+        private IDictionary<string, InterleavingDefinition> _cachedInterleavings;
         private readonly ILogger<FileBasedFeatureCache> _logger;
         private readonly int _cacheExpirationInSeconds;
         private DateTime _nextCacheExpiration;
@@ -92,7 +93,10 @@ namespace GrowthBook.Api
                     new Dictionary<string, Feature>(_cachedFeatures),
                     _cachedContextualBandits is null
                         ? null
-                        : new Dictionary<string, ContextualBanditDefinition>(_cachedContextualBandits)));
+                        : new Dictionary<string, ContextualBanditDefinition>(_cachedContextualBandits),
+                    _cachedInterleavings is null
+                        ? null
+                        : new Dictionary<string, InterleavingDefinition>(_cachedInterleavings)));
             }
         }
 
@@ -105,6 +109,9 @@ namespace GrowthBook.Api
                 _cachedContextualBandits = payload.ContextualBandits is null
                     ? null
                     : new Dictionary<string, ContextualBanditDefinition>(payload.ContextualBandits);
+                _cachedInterleavings = payload.Interleavings is null
+                    ? null
+                    : new Dictionary<string, InterleavingDefinition>(payload.Interleavings);
                 _nextCacheExpiration = DateTime.UtcNow.AddSeconds(_cacheExpirationInSeconds);
                 SaveToFile();
                 return Task.CompletedTask;
@@ -177,6 +184,7 @@ namespace GrowthBook.Api
         {
             _cachedFeatures = new Dictionary<string, Feature>();
             _cachedContextualBandits = null;
+            _cachedInterleavings = null;
             _nextCacheExpiration = DateTime.UtcNow;
 
             LoadFromFile();
@@ -216,6 +224,7 @@ namespace GrowthBook.Api
                 {
                     _cachedFeatures.Clear();
                     _cachedContextualBandits = null;
+                    _cachedInterleavings = null;
                     _nextCacheExpiration = DateTime.UtcNow;
 
                     var directory = GetCacheDirectoryPath();
@@ -267,6 +276,7 @@ namespace GrowthBook.Api
 
                     _cachedFeatures = features?.ToObject<Dictionary<string, Feature>>(JsonSerializer.Create(JsonUtilities.PayloadSettings)) ?? new Dictionary<string, Feature>();
                     _cachedContextualBandits = ContextualBanditUtilities.ReadDefinitions(hasVersion ? json["contextualBandits"] : null, _logger);
+                    _cachedInterleavings = InterleavingUtilities.ReadDefinitions(hasVersion ? json["interleavings"] : null, _logger);
                     _logger?.LogDebug("Loaded {Count} features from cache file", _cachedFeatures.Count);
 
                     if (!isEncrypted && _encryptionKey != null)
@@ -280,6 +290,7 @@ namespace GrowthBook.Api
                     _logger?.LogError(ex is JsonException ? null : ex, "Failed to load features from cache file ({ExceptionType})", ex.GetType().Name);
                     _cachedFeatures = new Dictionary<string, Feature>();
                     _cachedContextualBandits = null;
+                    _cachedInterleavings = null;
                 }
             }
         }
@@ -298,7 +309,7 @@ namespace GrowthBook.Api
 
                 // Not JsonConvert, which applies the application's own default settings: a camel case resolver there would
                 // rename the feature ids.
-                var file = new { version = FileVersion, features = _cachedFeatures, contextualBandits = _cachedContextualBandits };
+                var file = new { version = FileVersion, features = _cachedFeatures, contextualBandits = _cachedContextualBandits, interleavings = _cachedInterleavings };
                 var content = JObject.FromObject(file, JsonSerializer.Create(JsonUtilities.PayloadSettings)).ToString(Formatting.None);
 
                 if (_encryptionKey != null)

@@ -34,6 +34,7 @@ namespace GrowthBook.Api
         private bool _isDisposed;
         private readonly Func<Func<Task>, Task> _startConnection = work => Task.Run(work);
         private int _warnedAboutUnstoredBandits;
+        private int _warnedAboutUnstoredInterleavings;
         private CancellationTokenSource _refreshWorkerCancellation = new CancellationTokenSource();
 
         /// <summary>
@@ -162,7 +163,7 @@ namespace GrowthBook.Api
                 return null;
             }
 
-            if (!await WriteCacheInOrder(new FeaturePayload(response.Features, response.ContextualBandits), response.ETag, response.IsServerSentEventsEnabled, sequence, cancellationToken ?? _refreshWorkerCancellation.Token).ConfigureAwait(false))
+            if (!await WriteCacheInOrder(new FeaturePayload(response.Features, response.ContextualBandits, response.Interleavings), response.ETag, response.IsServerSentEventsEnabled, sequence, cancellationToken ?? _refreshWorkerCancellation.Token).ConfigureAwait(false))
             {
                 ApplyStreamingSupport();
 
@@ -299,7 +300,7 @@ namespace GrowthBook.Api
                         // refreshed here too - otherwise a bandit's weights would freeze at whatever the last polled
                         // payload had while its features kept updating.
                         var payload = Extensions.HttpClientExtensions.ParsePayloadFrom(sseEvent.Data, _logger, _config);
-                        var streamed = new FeaturePayload(payload.Features, payload.ContextualBandits);
+                        var streamed = new FeaturePayload(payload.Features, payload.ContextualBandits, payload.Interleavings);
 
                         if (streamed.Features != null && await WriteCacheInOrder(streamed, null, null, sequence, _refreshWorkerCancellation.Token).ConfigureAwait(false))
                         {
@@ -365,6 +366,11 @@ namespace GrowthBook.Api
             if (payload.ContextualBandits?.Count > 0 && Interlocked.Exchange(ref _warnedAboutUnstoredBandits, 1) == 0)
             {
                 _logger.LogWarning("The payload carries contextual bandits, but the feature cache does not implement {Interface}, so they are not stored and bandit rules use their own weights", nameof(IGrowthBookPayloadCache));
+            }
+
+            if (payload.Interleavings?.Count > 0 && Interlocked.Exchange(ref _warnedAboutUnstoredInterleavings, 1) == 0)
+            {
+                _logger.LogWarning("The payload carries interleavings, but the feature cache does not implement {Interface}, so they are not stored and interleave calls serve the fallback config", nameof(IGrowthBookPayloadCache));
             }
 
             return _cache.RefreshWith(payload.Features, cancellationToken);
