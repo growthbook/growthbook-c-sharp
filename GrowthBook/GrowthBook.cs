@@ -51,6 +51,7 @@ namespace GrowthBook
         /// </summary>
         private readonly bool _canFetchFeatures;
         private JObject _previousAttributes;
+        private readonly object _attributesLock = new object();
         private IDictionary<string, int> _previousForcedVariations;
         private volatile IList<string> _remoteGroupIds;
         private int _warnedMissingRemoteGroupIds;
@@ -457,22 +458,14 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
-            {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
-            }
-
-            Attributes = newAttributes;
-            _previousAttributes = newAttributes?.DeepClone() as JObject;
+            ChangeAttributes(_ => newAttributes);
 
             if (attributes != null)
             {
-                Attributes = JObject.FromObject(attributes);
                 _logger?.LogDebug("Updated attributes with {Count} properties", attributes.Count);
             }
             else
             {
-                Attributes = new JObject();
                 _logger?.LogDebug("Cleared attributes");
             }
 
@@ -487,22 +480,14 @@ namespace GrowthBook
         {
             var newAttributes = attributes != null ? JObject.FromObject(attributes) : new JObject();
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(newAttributes))
-            {
-                TriggerRemoteEvaluationAsync(newAttributes).ConfigureAwait(false);
-            }
-
-            Attributes = newAttributes;
-            _previousAttributes = newAttributes?.DeepClone() as JObject;
+            ChangeAttributes(_ => newAttributes);
 
             if (attributes != null)
             {
-                Attributes = JObject.FromObject(attributes);
                 _logger?.LogDebug("Updated attributes from object");
             }
             else
             {
-                Attributes = new JObject();
                 _logger?.LogDebug("Cleared attributes");
             }
 
@@ -532,20 +517,15 @@ namespace GrowthBook
         public void MergeAttributes(IDictionary<string, object> additionalAttributes)
         {
             if (additionalAttributes == null) return;
-            var oldAttributes = Attributes?.DeepClone() as JObject;
 
+            var additions = new JObject();
 
             foreach (var kvp in additionalAttributes)
             {
-                Attributes[kvp.Key] = JToken.FromObject(kvp.Value);
+                additions[kvp.Key] = kvp.Value is null ? JValue.CreateNull() : JToken.FromObject(kvp.Value);
             }
 
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes))
-            {
-                TriggerRemoteEvaluationAsync(Attributes).ConfigureAwait(false);
-            }
-
-            _previousAttributes = Attributes?.DeepClone() as JObject;
+            MergeAttributes(additions);
 
             _logger?.LogDebug("Merged {Count} additional attributes", additionalAttributes.Count);
 
@@ -560,24 +540,71 @@ namespace GrowthBook
         {
             if (additionalAttributes == null) return;
 
-            var oldAttributes = Attributes?.DeepClone() as JObject;
-
-            var additionalJObject = JObject.FromObject(additionalAttributes);
-            foreach (var property in additionalJObject.Properties())
-            {
-                Attributes[property.Name] = property.Value;
-            }
-
-            if (_context.RemoteEval && ShouldTriggerRemoteEvaluation(Attributes))
-            {
-                TriggerRemoteEvaluationAsync(Attributes).ConfigureAwait(false);
-            }
-
-            _previousAttributes = Attributes?.DeepClone() as JObject;
+            MergeAttributes(JObject.FromObject(additionalAttributes));
 
             _logger?.LogDebug("Merged additional attributes from object");
 
             RefreshStickyBuckets();
+        }
+
+        /// <summary>
+        /// Merges into a copy and publishes it in one assignment, as the JavaScript SDK's <c>updateAttributes</c> does.
+        /// Written in place, the object an evaluation in flight was reading changed under it, and so did the caller's
+        /// own <see cref="Context.Attributes"/>.
+        /// </summary>
+        private void MergeAttributes(JObject additions)
+        {
+            ChangeAttributes(current =>
+            {
+                var merged = current?.DeepClone() as JObject ?? new JObject();
+
+                foreach (var property in additions.Properties())
+                {
+                    merged[property.Name] = property.Value;
+                }
+
+                return merged;
+            });
+        }
+
+        /// <summary>
+        /// Removes an attribute from a copy and publishes it, the way a merge is published.
+        /// </summary>
+        internal void RemoveAttribute(string key)
+        {
+            ChangeAttributes(current =>
+            {
+                var changed = current?.DeepClone() as JObject ?? new JObject();
+                changed.Remove(key);
+
+                return changed;
+            });
+
+            RefreshStickyBuckets();
+        }
+
+        /// <summary>
+        /// Publishes changed attributes and decides on a remote evaluation in one step, so overlapping changes are each
+        /// compared with the one published before them. The request starts afterwards and posts the latest attributes.
+        /// </summary>
+        private void ChangeAttributes(Func<JObject, JObject> change)
+        {
+            JObject changed;
+            bool evaluate;
+
+            lock (_attributesLock)
+            {
+                changed = change(Attributes);
+                evaluate = _context.RemoteEval && ShouldTriggerRemoteEvaluation(changed);
+
+                Attributes = changed;
+                _previousAttributes = changed.DeepClone() as JObject;
+            }
+
+            if (evaluate)
+            {
+                TriggerRemoteEvaluationAsync(changed).ConfigureAwait(false);
+            }
         }
 
         /// <inheritdoc />
