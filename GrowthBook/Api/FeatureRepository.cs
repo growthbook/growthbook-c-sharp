@@ -183,6 +183,11 @@ namespace GrowthBook.Api
                 // Re-throw remote evaluation exceptions as-is
                 throw;
             }
+            catch (OperationCanceledException ex) when (cancellationToken?.IsCancellationRequested == true)
+            {
+                // Asked for, so not logged as an error.
+                throw new Exceptions.RemoteEvaluationException(ex.Message, null, ex);
+            }
             catch (Exception ex)
             {
                 var errorMessage = $"Unexpected error during remote evaluation: {ex.Message}";

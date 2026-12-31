@@ -31,6 +31,13 @@ namespace GrowthBook
         private readonly ConcurrentDictionary<string, byte> _tracked;
         private Action<Experiment, ExperimentResult> _trackingCallback;
         private bool _disposedValue;
+
+        /// <summary>
+        /// Canceled on dispose, so that a remote evaluation in flight ends with the instance even when requests have
+        /// no timeout. Only for the repository the instance built: one the caller supplied may be shared.
+        /// </summary>
+        private readonly CancellationTokenSource _disposal = new CancellationTokenSource();
+        private readonly bool _ownsRepository;
         private readonly IConditionEvaluationProvider _conditionEvaluator;
         private readonly FeatureEvaluationProvider _featureEvaluator;
         private readonly ExperimentEvaluationProvider _experimentEvaluator;
@@ -128,14 +135,16 @@ namespace GrowthBook
             ApplyEncryptedFeatures(context);
             RefreshStickyBuckets();
 
-            if (context.FeatureRepository != null)
+            _ownsRepository = context.FeatureRepository is null;
+
+            if (!_ownsRepository)
             {
                 _featureRepository = context.FeatureRepository;
             }
             else
             {
                 var featureCache = context.FeatureCache ?? new InMemoryFeatureCache(cacheExpirationInSeconds: config.CacheExpirationInSeconds);
-                var httpClientFactory = new HttpClientFactory(requestTimeoutInSeconds: 60);
+                var httpClientFactory = new HttpClientFactory(requestTimeoutInSeconds: context.HttpRequestTimeoutInSeconds);
 
                 var featureRefreshLogger = _loggerFactory.CreateLogger<FeatureRefreshWorker>();
                 var featureRepositoryLogger = _loggerFactory.CreateLogger<FeatureRepository>();
@@ -298,6 +307,7 @@ namespace GrowthBook
                     _tracked.Clear();
                     _subscribers.Clear();
                     _asyncSubscribers.Clear();
+                    _disposal.Cancel();
                     _featureRepository.Cancel();
 
                     if (_ownsLoggerFactory && _loggerFactory is IDisposable disposableFactory)
@@ -713,11 +723,26 @@ namespace GrowthBook
                 if (_context.RemoteEval && RemoteEvaluationUtilities.IsValidForRemoteEvaluation(_context))
                 {
                     var currentContext = CreateCurrentContext();
-                    features = await _featureRepository.GetFeaturesWithContext(currentContext, options, cancellationToken).ConfigureAwait(false);
+
+                    if (_ownsRepository)
+                    {
+                        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken ?? CancellationToken.None, _disposal.Token))
+                        {
+                            features = await _featureRepository.GetFeaturesWithContext(currentContext, options, linked.Token).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        features = await _featureRepository.GetFeaturesWithContext(currentContext, options, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
-                    features = await _featureRepository.GetFeatures(options, cancellationToken).ConfigureAwait(false);
+                    // Not linked: the repository may answer from its cache and go on refreshing with this token after
+                    // the call returns. Without one that can be canceled it uses its own, which Dispose cancels.
+                    var token = _ownsRepository && cancellationToken?.CanBeCanceled != true ? null : cancellationToken;
+
+                    features = await _featureRepository.GetFeatures(options, token).ConfigureAwait(false);
                 }
 
                 if (features == null)
@@ -734,6 +759,10 @@ namespace GrowthBook
                 _logger.LogInformation($"Loading features has completed, retrieved '{featureCount}' features");
 
                 return FeatureLoadResult.CreateSuccess(featureCount);
+            }
+            catch (Exception ex) when (IsEndedByDispose(ex))
+            {
+                return FeatureLoadResult.CreateFailure("The instance was disposed before the features were loaded", ex);
             }
             catch (FeatureLoadException ex)
             {
@@ -752,6 +781,12 @@ namespace GrowthBook
                 return FeatureLoadResult.CreateFailure(errorMessage, ex);
             }
         }
+
+        /// <summary>
+        /// Whether a load was canceled because this instance was disposed. Remote evaluation wraps the cancellation.
+        /// </summary>
+        private bool IsEndedByDispose(Exception ex) => _disposal.IsCancellationRequested
+            && (ex is OperationCanceledException || ex.InnerException is OperationCanceledException);
 
         private void TryAssignExperimentResult(Experiment experiment, ExperimentResult result)
         {
@@ -925,7 +960,7 @@ namespace GrowthBook
                 _logger?.LogDebug("Triggering remote evaluation due to attribute changes");
 
                 var currentContext = CreateCurrentContext();
-                var features = await _featureRepository.GetFeaturesWithContext(currentContext).ConfigureAwait(false);
+                var features = await _featureRepository.GetFeaturesWithContext(currentContext, cancellationToken: _ownsRepository ? _disposal.Token : (CancellationToken?)null).ConfigureAwait(false);
 
                 if (features != null)
                 {
@@ -933,6 +968,10 @@ namespace GrowthBook
                     RefreshStickyBuckets();
                     _logger?.LogDebug("Remote evaluation completed, updated {Count} features", features.Count);
                 }
+            }
+            catch (Exception ex) when (IsEndedByDispose(ex))
+            {
+                _logger?.LogDebug("The instance was disposed before the remote evaluation completed");
             }
             catch (Exception ex)
             {
